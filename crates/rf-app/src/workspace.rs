@@ -7627,6 +7627,67 @@ impl Workspace {
                     })
                     .into_any_element()
                 }),
+                // Disk Report / FolderSizes analyzer tab for the selected folder (or current folder).
+                "report" => on("report").then(|| {
+                    cmd("cb-report", L::ChartPie, "Disk Report & File Reporter", in_folder, look("report"), cx, |this, window, cx| {
+                        let target = {
+                            let tab = this.active_tab().read(cx);
+                            let sel = tab.selection_paths();
+                            if sel.len() == 1 && sel[0].is_dir() {
+                                Some(sel[0].clone())
+                            } else {
+                                tab.current_dir().map(|p| p.to_path_buf())
+                            }
+                        };
+                        if let Some(dir) = target {
+                            crate::disk_usage::set_next_tab(crate::disk_usage::Tab::Usage);
+                            this.open_tab_beside(Location::DiskUsage(dir), None, true, window, cx);
+                        }
+                    })
+                    .into_any_element()
+                }),
+                // Standalone Duplicate Files Finder tab.
+                "dupes" => on("dupes").then(|| {
+                    cmd("cb-dupes", L::Copy, "Find Duplicate Files", in_folder, look("dupes"), cx, |this, window, cx| {
+                        let target = this.active_tab().read(cx).current_dir().map(|p| p.to_path_buf());
+                        if let Some(dir) = target {
+                            crate::disk_usage::set_next_tab(crate::disk_usage::Tab::Duplicates);
+                            this.open_tab_beside(Location::DiskUsage(dir), None, true, window, cx);
+                        }
+                    })
+                    .into_any_element()
+                }),
+                // Standalone Empty Folders Scanner tab (RED-style).
+                "empty" => on("empty").then(|| {
+                    cmd("cb-empty", L::FolderMinus, "Scan Empty Folders", in_folder, look("empty"), cx, |this, window, cx| {
+                        let target = this.active_tab().read(cx).current_dir().map(|p| p.to_path_buf());
+                        if let Some(dir) = target {
+                            crate::disk_usage::set_next_tab(crate::disk_usage::Tab::EmptyFolders);
+                            this.open_tab_beside(Location::DiskUsage(dir), None, true, window, cx);
+                        }
+                    })
+                    .into_any_element()
+                }),
+                // Standalone Folder & File Compare tab (Beyond Compare-style).
+                "compare" => on("compare").then(|| {
+                    cmd("cb-compare", L::GitCompareArrows, "Folder & File Compare", in_folder, look("compare"), cx, |this, window, cx| {
+                        let target = this.active_tab().read(cx).current_dir().map(|p| p.to_path_buf());
+                        if let Some(dir) = target {
+                            crate::disk_usage::set_next_tab(crate::disk_usage::Tab::Compare);
+                            this.open_tab_beside(Location::DiskUsage(dir), None, true, window, cx);
+                        }
+                    })
+                    .into_any_element()
+                }),
+                // Standalone NVMe Drive Health tab (device SMART status).
+                "health" => on("health").then(|| {
+                    cmd("cb-health", L::HeartPulse, "Drive Health (NVMe SMART)", true, look("health"), cx, |this, window, cx| {
+                        let target = this.active_tab().read(cx).current_dir().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("C:\\"));
+                        crate::disk_usage::set_next_tab(crate::disk_usage::Tab::Health);
+                        this.open_tab_beside(Location::DiskUsage(target), None, true, window, cx);
+                    })
+                    .into_any_element()
+                }),
                 "edit" => extra("edit").then(|| {
                     cmd("cb-edit", L::FilePen, "Metin düzenleyicide düzenle  (F4)", has_sel, look("edit"), cx, |_, w, cx| w.dispatch_action(Box::new(EditFiles), cx)).into_any_element()
                 }),

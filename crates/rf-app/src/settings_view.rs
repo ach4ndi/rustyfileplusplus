@@ -46,10 +46,11 @@ pub enum Page {
     Advanced,
     Speed,
     Organizer,
+    FolderAnalyze,
     About,
 }
 
-const PAGES: [(Page, L, &str); 17] = [
+const PAGES: [(Page, L, &str); 18] = [
     (Page::General, L::Settings, "Genel"),
     (Page::Appearance, L::Palette, "Görünüm"),
     (Page::Dock, L::PanelBottom, "Dock"),
@@ -66,6 +67,7 @@ const PAGES: [(Page, L, &str); 17] = [
     (Page::Advanced, L::Wrench, "Gelişmiş"),
     (Page::Speed, L::Gauge, "Hız testi"),
     (Page::Organizer, L::WandSparkles, "Dosya düzenleyici"),
+    (Page::FolderAnalyze, L::ChartPie, "Folder Analyze"),
     (Page::About, L::Info, "Hakkında"),
 ];
 
@@ -582,6 +584,7 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
         }
         Page::Speed => crate::bench_view::page(p, cx),
         Page::Organizer => crate::organizer::page::page(p, cx),
+        Page::FolderAnalyze => crate::folderanalyze::settings_page::page(p, cx),
         Page::About => about(p, cx),
     }
 }

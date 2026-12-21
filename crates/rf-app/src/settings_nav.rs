@@ -236,7 +236,7 @@ pub fn from_old(page: Page) -> Place {
         Page::Addons => Sub::Addons,
         Page::Advanced => Sub::Performance,
         Page::Speed => Sub::Speed,
-        Page::Organizer => Sub::Organizer,
+        Page::Organizer | Page::FolderAnalyze => Sub::Organizer,
         Page::About => Sub::About,
     })
 }

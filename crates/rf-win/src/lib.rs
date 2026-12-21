@@ -50,6 +50,7 @@ pub mod fastcopy;
 pub mod fastdelete;
 pub mod fastrecycle;
 pub mod fileops;
+pub mod folderanalyze;
 pub mod foldersize;
 pub mod everything;
 pub mod sysparams;

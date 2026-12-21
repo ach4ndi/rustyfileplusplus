@@ -11,6 +11,7 @@ use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rf_core::classify::{Classifier, Safety};
 use rf_core::format;
 use rf_core::treemap::{Rect, squarify};
 use rf_win::diskusage::{DiskScan, DiskTree, Metric};
@@ -46,12 +47,31 @@ pub enum DiskEvent {
 
 impl EventEmitter<DiskEvent> for DiskUsageView {}
 
-/// The page's two tabs: where the space goes, and the files that are there twice (issue 1378).
+/// The page's tabs: Details, Bar Graph, Pie Graph, Folder Map, Report, Save Space, plus standalone views opened from the toolbar.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
+pub enum Tab {
     Usage,
+    BarGraph,
+    PieGraph,
+    FolderMap,
+    Report,
+    SaveSpace,
     Duplicates,
+    Health,
+    EmptyFolders,
+    Compare,
 }
+
+thread_local! {
+    static NEXT_TAB: std::cell::Cell<Option<Tab>> = const { std::cell::Cell::new(None) };
+}
+
+/// Request that the next `DiskUsageView::new` opens directly on `tab` (standalone mode for Health, Empty, Compare, Duplicates).
+pub fn set_next_tab(tab: Tab) {
+    NEXT_TAB.with(|c| c.set(Some(tab)));
+}
+
+use crate::folderanalyze::reporter::{BuiltReport, ReportKind};
 
 /// One drawn rectangle of the treemap.
 struct Cell {
@@ -74,6 +94,14 @@ pub struct DiskUsageView {
     _dupes_sub: Option<Subscription>,
     cur: u32,
     metric: Metric,
+    safety_filter: Option<Safety>,
+    report_kind: ReportKind,
+    report_cache: Option<((u32, ReportKind, Metric), BuiltReport)>,
+    report_export_status: Option<String>,
+    classifier: Arc<Classifier>,
+    health_reports: Vec<rf_win::folderanalyze::health::DriveHealthReport>,
+    empty_state: crate::folderanalyze::empty_dirs_view::EmptyDirsState,
+    compare_state: crate::compare::CompareState,
     /// Children of `cur`, biggest first.
     kids: Vec<u32>,
     selected: Option<u32>,
@@ -91,17 +119,36 @@ pub struct DiskUsageView {
 
 impl DiskUsageView {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+        let cfg_dir = crate::settings::app_dir();
+        let classifier = Arc::new(
+            cfg_dir
+                .as_deref()
+                .map(Classifier::load_from_dir)
+                .unwrap_or_else(Classifier::load_default),
+        );
+        let empty_state = crate::folderanalyze::empty_dirs_view::EmptyDirsState::new(cfg_dir);
+        let compare_state = crate::compare::CompareState::new(root.clone(), root.clone());
+        let start_tab = NEXT_TAB.with(|c| c.take()).unwrap_or(Tab::Usage);
+        // Duplicates needs the DiskTree built first so it runs its hash scan; Health/Empty/Compare skip it.
+        let standalone = matches!(start_tab, Tab::Health | Tab::EmptyFolders | Tab::Compare);
         let mut this = Self {
-            // on a spinning NTFS disk with the administrator switch on, the file table comes first (#1155); the walk is the fallback
-            scan: Some(DiskScan::start_with(root.clone(), crate::admin_helper::fast_tree)),
+            scan: (!standalone).then(|| DiskScan::start_with(root.clone(), crate::admin_helper::fast_tree)),
             root,
             progress: (0, 0),
             tree: None,
-            tab: Tab::Usage,
+            tab: start_tab,
             dupes: None,
             _dupes_sub: None,
             cur: 0,
             metric: Metric::Logical,
+            safety_filter: None,
+            report_kind: ReportKind::LargestFiles,
+            report_cache: None,
+            report_export_status: None,
+            classifier,
+            health_reports: Vec::new(),
+            empty_state,
+            compare_state,
             kids: Vec::new(),
             selected: None,
             hover: None,
@@ -112,6 +159,9 @@ impl DiskUsageView {
             reopen: None,
             _poll: None,
         };
+        if start_tab == Tab::Duplicates {
+            this.set_tab(Tab::Duplicates, cx);
+        }
         this.poll(cx);
         this
     }
@@ -421,6 +471,68 @@ fn count(n: u64) -> String {
 impl Render for DiskUsageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
+        // Standalone tabs (Health, Empty Folders, Compare) render immediately without waiting for a disk scan.
+        if self.tab == Tab::Health {
+            if self.health_reports.is_empty() {
+                let mut letters = Vec::new();
+                for ch in b'A'..=b'Z' {
+                    let letter = format!("{}:", ch as char);
+                    if std::path::Path::new(&format!("{letter}\\")).exists() {
+                        letters.push(letter);
+                    }
+                }
+                self.health_reports = letters.iter().map(|l| rf_win::folderanalyze::health::query_drive(l)).collect();
+            }
+            return crate::folderanalyze::health_view::render_health(&self.health_reports, &p);
+        }
+        if self.tab == Tab::EmptyFolders {
+            let root_for_scan = self.root.clone();
+            return crate::folderanalyze::empty_dirs_view::render_empty_dirs(
+                &self.empty_state,
+                &self.root,
+                &p,
+                cx,
+                |v: &mut Self, st, cx| { v.empty_state.sub_tab = st; cx.notify(); },
+                move |v: &mut Self, cx| { v.empty_state.run_scan_sync(root_for_scan.clone()); cx.notify(); },
+                |v: &mut Self, cx| { v.empty_state.delete_found(); cx.notify(); },
+                |v: &mut Self, key, cx| {
+                    let s = &mut v.empty_state.settings;
+                    match key {
+                        "delete_mode" => {
+                            s.delete_mode = match s.delete_mode {
+                                rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::RecycleBin => rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::Permanent,
+                                rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::Permanent => rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::Simulate,
+                                rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::Simulate => rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::RecycleBin,
+                            };
+                        }
+                        "zero_kb" => s.zero_kb_counts_as_empty = !s.zero_kb_counts_as_empty,
+                        "clipboard" => s.detect_clipboard_paths = !s.detect_clipboard_paths,
+                        "hidden" => s.ignore_hidden_folders = !s.ignore_hidden_folders,
+                        "system" => s.skip_system_dirs = !s.skip_system_dirs,
+                        "ignore_err" => s.ignore_delete_errors = !s.ignore_delete_errors,
+                        "hide_err" => s.hide_scan_errors = !s.hide_scan_errors,
+                        _ => {}
+                    }
+                    v.empty_state.save_settings();
+                    cx.notify();
+                },
+                |v: &mut Self, cx| {
+                    v.empty_state.settings = rf_core::folderanalyze::empty_dirs::EmptyDirSettings::default();
+                    v.empty_state.save_settings();
+                    cx.notify();
+                },
+            );
+        }
+        if self.tab == Tab::Compare {
+            return crate::compare::render_compare(
+                &self.compare_state,
+                &p,
+                cx,
+                |v: &mut Self, f, cx| { v.compare_state.filter = f; cx.notify(); },
+                |v: &mut Self, cx| { v.compare_state.swap(); cx.notify(); },
+                |v: &mut Self, cx| { v.compare_state.refresh(); cx.notify(); },
+            );
+        }
         let Some(t) = self.tree.as_ref() else {
             return self.render_scanning(&p).into_any_element();
         };
@@ -507,14 +619,20 @@ impl Render for DiskUsageView {
             .p_0p5()
             .rounded(theme::RADIUS_SM)
             .bg(p.pressed)
-            .child(tab_seg("t-usage", t!("Kullanım"), Tab::Usage))
-            .child(tab_seg("t-dupes", t!("Kopyalar"), Tab::Duplicates));
+            .child(tab_seg("t-usage", "Details", Tab::Usage))
+            .child(tab_seg("t-bar", "Bar Graph", Tab::BarGraph))
+            .child(tab_seg("t-pie", "Pie Graph", Tab::PieGraph))
+            .child(tab_seg("t-map", "Folder Map", Tab::FolderMap))
+            .child(tab_seg("t-report", "Report", Tab::Report))
+            .child(tab_seg("t-save", "Save Space", Tab::SaveSpace));
         let summary = format!(
             "{} · {}",
             format::size(t.weight(cur, metric)),
             format!("{} {}", count(t.files(cur) as u64), t!("dosya"))
         );
         let header = h_flex()
+            .flex_shrink_0()
+            .overflow_hidden()
             .px_3()
             .py_2()
             .gap_2()
@@ -547,15 +665,359 @@ impl Render for DiskUsageView {
                 .into_any_element();
         }
 
-        // ---- list
+        // ---- Drive Health tab (NVMe SMART, zero-access handle, no admin)
+        if tab == Tab::Health {
+            if self.health_reports.is_empty() {
+                let mut letters: Vec<String> = Vec::new();
+                for ch in b'A'..=b'Z' {
+                    let letter = format!("{}:", ch as char);
+                    if std::path::Path::new(&format!("{letter}\\")).exists() {
+                        letters.push(letter);
+                    }
+                }
+                self.health_reports = letters.iter().map(|l| rf_win::folderanalyze::health::query_drive(l)).collect();
+            }
+            return v_flex()
+                .size_full()
+                .child(header)
+                .child(crate::folderanalyze::health_view::render_health(&self.health_reports, &p))
+                .into_any_element();
+        }
+
+        // ---- Empty Folders tab (RED-style scanner + portable config/empty_dirs.json)
+        if tab == Tab::EmptyFolders {
+            let root_for_scan = self.root.clone();
+            let view = crate::folderanalyze::empty_dirs_view::render_empty_dirs(
+                &self.empty_state,
+                &self.root,
+                &p,
+                cx,
+                |v: &mut Self, st, cx| {
+                    v.empty_state.sub_tab = st;
+                    cx.notify();
+                },
+                move |v: &mut Self, cx| {
+                    v.empty_state.run_scan_sync(root_for_scan.clone());
+                    cx.notify();
+                },
+                |v: &mut Self, cx| {
+                    v.empty_state.delete_found();
+                    cx.notify();
+                },
+                |v: &mut Self, key, cx| {
+                    let s = &mut v.empty_state.settings;
+                    match key {
+                        "delete_mode" => {
+                            s.delete_mode = match s.delete_mode {
+                                rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::RecycleBin => rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::Permanent,
+                                rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::Permanent => rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::Simulate,
+                                rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::Simulate => rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::RecycleBin,
+                            };
+                        }
+                        "zero_kb" => s.zero_kb_counts_as_empty = !s.zero_kb_counts_as_empty,
+                        "clipboard" => s.detect_clipboard_paths = !s.detect_clipboard_paths,
+                        "hidden" => s.ignore_hidden_folders = !s.ignore_hidden_folders,
+                        "system" => s.skip_system_dirs = !s.skip_system_dirs,
+                        "ignore_err" => s.ignore_delete_errors = !s.ignore_delete_errors,
+                        "hide_err" => s.hide_scan_errors = !s.hide_scan_errors,
+                        _ => {}
+                    }
+                    v.empty_state.save_settings();
+                    cx.notify();
+                },
+                |v: &mut Self, cx| {
+                    v.empty_state.settings = rf_core::folderanalyze::empty_dirs::EmptyDirSettings::default();
+                    v.empty_state.save_settings();
+                    cx.notify();
+                },
+            );
+            return v_flex().size_full().child(header).child(view).into_any_element();
+        }
+
+        // ---- Beyond Compare-style Compare tab
+        if tab == Tab::Compare {
+            let view = crate::compare::render_compare(
+                &self.compare_state,
+                &p,
+                cx,
+                |v: &mut Self, f, cx| {
+                    v.compare_state.filter = f;
+                    cx.notify();
+                },
+                |v: &mut Self, cx| {
+                    v.compare_state.swap();
+                    cx.notify();
+                },
+                |v: &mut Self, cx| {
+                    v.compare_state.refresh();
+                    cx.notify();
+                },
+            );
+            return v_flex().size_full().child(header).child(view).into_any_element();
+        }
+
+        // ---- Pie Graph / Category Breakdown tab (FolderSizes + DiskRoot)
+        if tab == Tab::PieGraph {
+            let classifier = self.classifier.clone();
+            let mut cat_totals: std::collections::BTreeMap<String, (u64, u64)> = std::collections::BTreeMap::new();
+            for &id in &self.kids {
+                let cls = classifier.classify(&t.path(id), t.is_dir(id));
+                let entry = cat_totals.entry(cls.category).or_insert((0, 0));
+                entry.0 = entry.0.saturating_add(t.weight(id, metric));
+                entry.1 = entry.1.saturating_add(t.files(id) as u64);
+            }
+            let mut rows: Vec<(String, u64, u64)> = cat_totals.into_iter().map(|(k, (b, f))| (k, b, f)).collect();
+            rows.sort_by(|a, b| b.1.cmp(&a.1));
+            let cat_color = |name: &str| -> Rgba {
+                match name {
+                    "Apps & Games" => rgb(0x4c90e2),
+                    "Media" => rgb(0xb06cdb),
+                    "Documents" => rgb(0x48b59f),
+                    "Dev stuff" => rgb(0xeba236),
+                    "AI & data" => rgb(0xe6608a),
+                    "System" => rgb(0x7a889c),
+                    "Temp & caches" => rgb(0x52ba62),
+                    "Downloads" => rgb(0x44aed6),
+                    "Cloud-synced" => rgb(0x708ee8),
+                    _ => rgb(0x8e8e94),
+                }
+            };
+            // Stacked proportion bar
+            let mut stacked = h_flex().w_full().h(px(28.)).rounded(theme::RADIUS_SM).overflow_hidden().bg(p.pressed);
+            for (name, bytes, _) in &rows {
+                let share = (*bytes as f32 / total as f32).clamp(0.0, 1.0);
+                if share > 0.005 {
+                    stacked = stacked.child(div().h_full().w(relative(share)).bg(cat_color(name)));
+                }
+            }
+            let mut body = v_flex().id("du-pie").flex_1().min_h_0().overflow_y_scroll().p_4().gap_3();
+            body = body.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(format!("Category Share — {}", format::size(total))));
+            body = body.child(stacked);
+            for (i, (name, bytes, files)) in rows.into_iter().enumerate() {
+                let share = bytes as f32 / total as f32 * 100.;
+                body = body.child(
+                    h_flex()
+                        .id(("du-pie-row", i))
+                        .h(px(26.))
+                        .px_2()
+                        .gap_2()
+                        .items_center()
+                        .rounded(theme::RADIUS_SM)
+                        .hover(|s| s.bg(p.hover))
+                        .child(div().size(px(12.)).rounded(px(2.)).bg(cat_color(&name)).flex_shrink_0())
+                        .child(div().flex_1().text_sm().text_color(p.text).child(name))
+                        .child(div().w(px(80.)).text_right().text_xs().text_color(p.text_tertiary).child(format!("{} files", count(files))))
+                        .child(div().w(px(88.)).text_right().text_sm().text_color(p.text_secondary).child(format::size(bytes)))
+                        .child(div().w(px(54.)).text_right().text_xs().text_color(p.text_tertiary).child(crate::i18n::pct(share))),
+                );
+            }
+            return v_flex().size_full().child(header).child(body).into_any_element();
+        }
+
+        // ---- File Reporter tab (modular folderanalyze::reporter with TOTALS row & proportional bar)
+        if tab == Tab::Report {
+            let key = (cur, self.report_kind, metric);
+            if self.report_cache.as_ref().is_none_or(|(k, _)| *k != key) {
+                let built = crate::folderanalyze::reporter::build_report(t, cur, metric, self.report_kind, &self.classifier);
+                self.report_cache = Some((key, built));
+                self.report_export_status = None;
+            }
+            let report_ref = &self.report_cache.as_ref().expect("report cached").1;
+            let root_path = t.path(cur);
+            let export_status = self.report_export_status.as_deref();
+            let rk = self.report_kind;
+            let view = crate::folderanalyze::reporter::render_reporter(
+                report_ref,
+                rk,
+                &root_path,
+                export_status,
+                &p,
+                cx,
+                |v: &mut Self, new_kind, cx| {
+                    v.report_kind = new_kind;
+                    v.report_cache = None;
+                    v.report_export_status = None;
+                    cx.notify();
+                },
+                |v: &mut Self, cx| {
+                    if let Some((_, rep)) = &v.report_cache {
+                        match crate::folderanalyze::reporter::export_csv(rep, v.report_kind) {
+                            Some(p) => v.report_export_status = Some(format!("Saved: {p}")),
+                            None => v.report_export_status = Some("Export failed".into()),
+                        }
+                        cx.notify();
+                    }
+                },
+                |v: &mut Self, cx| {
+                    v.set_tab(Tab::Duplicates, cx);
+                },
+            );
+            return v_flex().size_full().overflow_hidden().child(header).child(view).into_any_element();
+        }
+        // ---- Bar Graph tab (FolderSizes-style horizontal bar chart)
+        if tab == Tab::BarGraph {
+            let classifier = self.classifier.clone();
+            let mut bars = v_flex().id("du-bars").flex_1().min_h_0().overflow_y_scroll().p_3().gap_1p5();
+            let top_max = self.kids.first().map(|&id| t.weight(id, metric)).unwrap_or(1).max(1);
+            for (i, &id) in self.kids.iter().take(40).enumerate() {
+                let w = t.weight(id, metric);
+                let frac = (w as f32 / top_max as f32).clamp(0.0, 1.0);
+                let share = w as f32 / total as f32 * 100.;
+                let cat = category_of(t, id);
+                let cls = classifier.classify(&t.path(id), t.is_dir(id));
+                let bar_col = match cls.safety {
+                    Some(Safety::Green) => rgb(0x3eb258),
+                    Some(Safety::Yellow) => rgb(0xe4ae30),
+                    Some(Safety::Red) => rgb(0xd64e48),
+                    None => theme::kind_color(cat, p.dark).into(),
+                };
+                bars = bars.child(
+                    h_flex()
+                        .id(("du-bar", i))
+                        .h(px(26.))
+                        .px_2()
+                        .gap_2()
+                        .items_center()
+                        .rounded(theme::RADIUS_SM)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.hover))
+                        .on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| v.activate(id, ev.click_count(), cx)))
+                        .child(div().w(px(220.)).flex_shrink_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_sm().child(t.name(id).to_string()))
+                        .child(div().flex_1().h(px(14.)).rounded(theme::RADIUS_SM).bg(p.pressed).child(div().h_full().rounded(theme::RADIUS_SM).bg(bar_col).w(relative(frac))))
+                        .child(div().w(px(80.)).flex_shrink_0().text_right().text_xs().text_color(p.text_secondary).child(format::size(w)))
+                        .child(div().w(px(44.)).flex_shrink_0().text_right().text_xs().text_color(p.text_tertiary).child(crate::i18n::pct(share))),
+                );
+            }
+            return v_flex().size_full().child(header).child(bars).into_any_element();
+        }
+
+        // ---- Save Space tab (DiskRoot reclaimable items)
+        if tab == Tab::SaveSpace {
+            let classifier = self.classifier.clone();
+            let mut safe_items: Vec<(u32, u64, String, String)> = Vec::new();
+            let mut safe_total = 0u64;
+            for &id in &self.kids {
+                let cls = classifier.classify(&t.path(id), t.is_dir(id));
+                if cls.safety == Some(Safety::Green) {
+                    let w = t.weight(id, metric);
+                    safe_total = safe_total.saturating_add(w);
+                    safe_items.push((id, w, format!("{} › {}", cls.category, cls.subcategory), cls.note.unwrap_or_default()));
+                }
+            }
+            let mut body = v_flex().id("du-save").flex_1().min_h_0().overflow_y_scroll().p_3().gap_1p5();
+            body = body.child(
+                h_flex()
+                    .px_2()
+                    .py_2()
+                    .mb_1()
+                    .rounded(theme::RADIUS_SM)
+                    .bg(p.pressed)
+                    .justify_between()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(0x3eb258)).child(format!("Reclaimable in this folder: {}", format::size(safe_total))))
+                    .child(div().text_xs().text_color(p.text_tertiary).child(format!("{} safe item(s) · rules from config/rules.json", safe_items.len()))),
+            );
+            if safe_items.is_empty() {
+                body = body.child(div().p_4().text_sm().text_color(p.text_tertiary).child("No 'Safe to clear' items directly inside this folder. Drill into a subfolder or drive root to check caches and temp files."));
+            } else {
+                for (i, (id, w, cat_txt, note)) in safe_items.into_iter().enumerate() {
+                    body = body.child(
+                        v_flex()
+                            .id(("du-save-row", i))
+                            .px_2p5()
+                            .py_2()
+                            .gap_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.hover))
+                            .on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| v.activate(id, ev.click_count(), cx)))
+                            .on_mouse_down(MouseButton::Right, cx.listener(move |v, _, window, cx| v.context_menu(id, window, cx)))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).child(t.name(id).to_string()))
+                                    .child(div().text_xs().text_color(rgb(0x3eb258)).child(cat_txt))
+                                    .child(div().w(px(78.)).text_right().text_sm().text_color(p.text).child(format::size(w))),
+                            )
+                            .when(!note.is_empty(), |d| d.child(div().text_xs().text_color(p.text_secondary).child(note))),
+                    );
+                }
+            }
+            return v_flex().size_full().child(header).child(body).into_any_element();
+        }
+
+        // ---- list (FolderSizes-style columns + DiskRoot safety filter & badges)
+        let classifier = self.classifier.clone();
+        let filter = self.safety_filter;
+        let filter_chip = |id: &'static str, label: &'static str, val: Option<Safety>| {
+            let on = filter == val;
+            div()
+                .id(id)
+                .px_1p5()
+                .py_0p5()
+                .rounded(theme::RADIUS_SM)
+                .text_xs()
+                .cursor_pointer()
+                .when(on, |d| d.bg(p.selection).text_color(p.text))
+                .when(!on, |d| d.text_color(p.text_tertiary).hover(|s| s.bg(p.hover)))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.safety_filter = val;
+                    cx.notify();
+                }))
+                .child(label)
+        };
+        let list_header = v_flex()
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(p.divider)
+            .child(
+                h_flex()
+                    .px_2()
+                    .py_1()
+                    .gap_1()
+                    .items_center()
+                    .child(filter_chip("sf-all", "All", None))
+                    .child(filter_chip("sf-green", "Safe", Some(Safety::Green)))
+                    .child(filter_chip("sf-yellow", "Check", Some(Safety::Yellow)))
+                    .child(filter_chip("sf-red", "Protected", Some(Safety::Red))),
+            )
+            .child(
+                h_flex()
+                    .px_2()
+                    .py_0p5()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(p.text_tertiary)
+                    .child(div().flex_1().min_w_0().child("Name"))
+                    .child(div().w(px(58.)).flex_shrink_0().text_right().child("Safety"))
+                    .child(div().w(px(76.)).flex_shrink_0().text_right().child("Size"))
+                    .child(div().w(px(64.)).flex_shrink_0().text_right().child("%"))
+                    .child(div().w(px(54.)).flex_shrink_0().text_right().child("Files")),
+            );
         let mut list = v_flex().id("du-list").flex_1().min_h_0().overflow_y_scroll().p_1();
         for (i, &id) in self.kids.iter().take(LIST_MAX).enumerate() {
             let w = t.weight(id, metric);
             let frac = w as f32 / total as f32;
             let cat = category_of(t, id);
             let is_dir = t.is_dir(id);
+            let cls = classifier.classify(&t.path(id), is_dir);
+            if let Some(want) = filter
+                && cls.safety != Some(want)
+            {
+                continue;
+            }
             let sel = self.selected == Some(id);
             let hov = self.hover == Some(id);
+            let safety_badge = cls.safety.map(|sv| {
+                let col = match sv {
+                    Safety::Green => rgb(0x3eb258),
+                    Safety::Yellow => rgb(0xe4ae30),
+                    Safety::Red => rgb(0xd64e48),
+                };
+                div().px_1().rounded(theme::RADIUS_SM).text_xs().text_color(col).flex_shrink_0().child(sv.short())
+            });
             list = list.child(
                 h_flex()
                     .id(("du-row", i))
@@ -582,6 +1044,7 @@ impl Render for DiskUsageView {
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, _, cx| v.open_in_new_tab(id, cx)))
                     .child(Icon::new(icons::icon_for(cat)).size(px(16.)).text_color(theme::kind_color(cat, p.dark)))
                     .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(t.name(id).to_string()))
+                    .when_some(safety_badge, |d, b| d.child(b))
                     .child(div().w(px(76.)).flex_shrink_0().text_right().text_color(p.text_secondary).child(format::size(w)))
                     .child(
                         div()
@@ -609,8 +1072,24 @@ impl Render for DiskUsageView {
         let hover = self.hover;
         let selected = self.selected;
         let dark = p.dark;
-        let folder_bg = if dark { hsla(0., 0., 1., 0.07) } else { hsla(0., 0., 0., 0.06) };
-        let folder_head = if dark { hsla(0., 0., 1., 0.12) } else { hsla(0., 0., 0., 0.10) };
+        let accent = p.accent;
+        // Derive a cohesive colorful palette from the active theme's accent hue + semantic kind colors.
+        let tile_color = |id: u32, is_head: bool, lit: bool| -> Hsla {
+            let hue_offsets = [0.0_f32, 0.08, 0.56, 0.72, 0.34, 0.16, 0.86, 0.44];
+            let h = (accent.h + hue_offsets[(id as usize) % hue_offsets.len()]).rem_euclid(1.0);
+            let s = if dark {
+                if is_head { 0.52 } else { 0.42 }
+            } else {
+                if is_head { 0.58 } else { 0.46 }
+            };
+            let l = if dark {
+                if is_head { 0.34 } else { 0.24 }
+            } else {
+                if is_head { 0.76 } else { 0.86 }
+            };
+            let a = if lit { 1.0 } else if is_head { 0.94 } else { 0.86 };
+            hsla(h, s, l, a)
+        };
         let cells: Vec<(u32, Rect, bool, bool)> = self.layout(aw, ah).iter().map(|c| (c.id, c.rect, c.head, c.nested)).collect();
         let t = self.tree.as_ref().expect("tree");
         let mut map = div().relative().size_full().overflow_hidden();
@@ -623,10 +1102,10 @@ impl Render for DiskUsageView {
             let cat = category_of(t, id);
             let lit = hover == Some(id) || selected == Some(id);
             let base = if is_dir {
-                if head { folder_head } else { folder_bg }
+                tile_color(id, head, lit)
             } else {
                 let mut c = theme::kind_color(cat, dark);
-                c.a = if lit { 1.0 } else { 0.82 };
+                c.a = if lit { 1.0 } else { 0.86 };
                 c
             };
             let mut cell = div()
@@ -730,13 +1209,23 @@ impl Render for DiskUsageView {
         .absolute()
         .size_full();
 
-        // ---- footer: what is under the pointer
+        // ---- footer: what is under the pointer + DiskRoot explanation
         let focus = hover.or(selected).unwrap_or(cur);
         let foot = {
             let path = t.path(focus);
+            let cls = classifier.classify(&path, t.is_dir(focus));
             let mut s = format!("{}  ·  {}", path.to_string_lossy(), format::size(t.weight(focus, metric)));
             if t.is_dir(focus) {
                 s.push_str(&format!("  ·  {}", format!("{} {}", count(t.files(focus) as u64), t!("dosya"))));
+            }
+            if cls.category != "Other" || cls.safety.is_some() {
+                s.push_str(&format!("  ·  {} › {}", cls.category, cls.subcategory));
+            }
+            if let Some(sv) = cls.safety {
+                s.push_str(&format!("  ·  {}", sv.label()));
+            }
+            if let Some(note) = cls.note {
+                s.push_str(&format!("  —  {}", note));
             }
             if t.skipped() > 0 && focus == 0 {
                 s.push_str(&format!("  ·  {} {}", t.skipped(), t!("klasör okunamadı")));
@@ -753,7 +1242,9 @@ impl Render for DiskUsageView {
                 h_flex()
                     .flex_1()
                     .min_h_0()
-                    .child(v_flex().w(px(430.)).flex_shrink_0().h_full().border_r_1().border_color(p.divider).child(list))
+                    .when(tab != Tab::FolderMap, |d| {
+                        d.child(v_flex().w(px(480.)).flex_shrink_0().h_full().border_r_1().border_color(p.divider).child(list_header).child(list))
+                    })
                     .child(div().relative().flex_1().min_w_0().h_full().p_2().child(div().relative().size_full().child(probe).child(map))),
             )
             .child(

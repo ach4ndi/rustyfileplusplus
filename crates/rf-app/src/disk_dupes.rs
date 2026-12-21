@@ -104,6 +104,10 @@ impl DupesView {
         if let State::Searching { scan, .. } = &self.state {
             scan.cancel();
         }
+        // Immediately return to Idle so the user is never stuck waiting on a slow disk read.
+        self._poll = None;
+        self.state = State::Idle;
+        self.note = Some(t!("Arama durduruldu.").to_string());
         cx.notify();
     }
 

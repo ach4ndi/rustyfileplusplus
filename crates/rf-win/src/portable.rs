@@ -102,14 +102,28 @@ pub fn data_dir() -> Option<PathBuf> {
     static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
     DIR.get_or_init(|| {
         let exe = std::env::current_exe().ok()?;
-        let dir = data_dir_for(&exe, &|p| p.is_file())?;
-        if !dir.join("settings.toml").exists() {
-            if let Some(root) = dir.parent() {
-                fill_new(root, &dir);
+        // First respect the Velopack `.portable` layout (`<root>\current\rustyfiles.exe`).
+        if let Some(dir) = data_dir_for(&exe, &|p| p.is_file()) {
+            if !dir.join("settings.toml").exists() {
+                if let Some(root) = dir.parent() {
+                    fill_new(root, &dir);
+                }
+                let _ = std::fs::create_dir_all(&dir);
             }
-            let _ = std::fs::create_dir_all(&dir);
+            return Some(dir);
         }
-        Some(dir)
+        // Always portable: keep settings, index, layouts, rules, and history in `<exe_dir>\config`
+        // whenever the directory beside the executable is writable.
+        let exe_dir = exe.parent()?;
+        let dir = exe_dir.join("config");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let probe = dir.join(".portable_probe");
+            if std::fs::write(&probe, b"ok").is_ok() {
+                let _ = std::fs::remove_file(&probe);
+                return Some(dir);
+            }
+        }
+        None
     })
     .clone()
 }

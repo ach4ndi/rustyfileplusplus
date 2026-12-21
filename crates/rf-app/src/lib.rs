@@ -23,6 +23,8 @@ pub(crate) use linux_stubs::{
 mod actions;
 #[cfg(windows)]
 mod admin_helper;
+pub mod compare;
+pub mod folderanalyze;
 mod torrent_choice;
 mod state_api;
 mod convert_audio;
