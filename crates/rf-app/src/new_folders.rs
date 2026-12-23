@@ -6,6 +6,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rf_core::rename::RenameError;
 
@@ -48,24 +50,144 @@ fn say(e: &ListError) -> String {
     }
 }
 
-/// The dialog's own box: a text area for the names.
+/// The dialog's own box: a code-editor style multi-line text area with line numbers and import buttons.
 struct Names {
     names: Entity<TextareaState>,
+    note: Option<String>,
 }
 
 impl Render for Names {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
         let focused = self.names.read(cx).focus_handle(cx).is_focused(window);
-        div()
+        let text = self.names.read(cx).value().to_string();
+        let line_count = text.lines().count().max(1) + usize::from(text.ends_with('\n'));
+        let display_lines = line_count.max(8).min(500);
+
+        let btn = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px_2p5()
+                .py_1()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(p.border)
+                .bg(p.pressed)
+                .text_xs()
+                .text_color(p.text)
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover))
+                .child(label)
+        };
+
+        let mut gutter = v_flex()
+            .flex_shrink_0()
+            .w(px(40.))
+            .py_1p5()
+            .pr_2()
+            .pl_1()
+            .items_end()
+            .border_r_1()
+            .border_color(p.divider)
+            .bg(p.window_bg);
+        for ln in 1..=display_lines {
+            gutter = gutter.child(
+                div()
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .text_color(p.text_tertiary)
+                    .child(format!("{ln}")),
+            );
+        }
+
+        v_flex()
             .w_full()
-            .h(px(180.))
-            .p_2()
-            .rounded(theme::RADIUS_SM)
-            .bg(p.content_bg)
-            .border_1()
-            .border_color(if focused { p.accent } else { p.border })
-            .child(crate::text_menu::textarea(&self.names).appearance(false))
+            .gap_2()
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_1p5()
+                    .items_center()
+                    .child(btn("nf-import-txt", "Import from .txt…").on_click(cx.listener(|this, _, window, cx| {
+                        let rx = cx.prompt_for_paths(PathPromptOptions {
+                            files: true,
+                            directories: false,
+                            multiple: false,
+                            prompt: Some("Select a .txt file with folder names".into()),
+                        });
+                        let inp = this.names.clone();
+                        let me = cx.entity().downgrade();
+                        cx.spawn_in(window, async move |_, cx| {
+                            let Ok(Ok(Some(paths))) = rx.await else { return };
+                            let Some(path) = paths.into_iter().next() else { return };
+                            let path_read = path.clone();
+                            let read = cx.background_executor().spawn(async move { std::fs::read_to_string(&path_read) }).await;
+                            match read {
+                                Ok(content) => {
+                                    let count = content.lines().filter(|l| !l.trim().is_empty()).count();
+                                    let _ = cx.update(|window, cx| {
+                                        inp.update(cx, |s, cx| s.set_value(content, window, cx));
+                                        let _ = me.update(cx, |this, cx| {
+                                            this.note = Some(format!("Imported {count} line(s) from {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                                            cx.notify();
+                                        });
+                                    });
+                                }
+                                Err(e) => {
+                                    let _ = me.update(cx, |this, cx| {
+                                        this.note = Some(format!("Could not read file: {e}"));
+                                        cx.notify();
+                                    });
+                                }
+                            }
+                        }).detach();
+                    })))
+                    .child(btn("nf-import-clip", "Import from Clipboard").on_click(cx.listener(|this, _, window, cx| {
+                        let Some(clip) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+                            this.note = Some("Clipboard has no text.".into());
+                            cx.notify();
+                            return;
+                        };
+                        let count = clip.lines().filter(|l| !l.trim().is_empty()).count();
+                        this.names.update(cx, |s, cx| s.set_value(clip, window, cx));
+                        this.note = Some(format!("Imported {count} line(s) from clipboard."));
+                        cx.notify();
+                    })))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.text_tertiary)
+                            .child(format!("{line_count} line(s)")),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .id("nf-editor-scroll")
+                    .w_full()
+                    .h(px(200.))
+                    .overflow_hidden()
+                    .overflow_y_scroll()
+                    .items_start()
+                    .rounded(theme::RADIUS_SM)
+                    .bg(p.content_bg)
+                    .border_1()
+                    .border_color(if focused { p.accent } else { p.border })
+                    .child(gutter)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px_2()
+                            .py_1()
+                            .child(crate::text_menu::textarea(&self.names).appearance(false)),
+                    ),
+            )
+            .when_some(self.note.clone(), |d, msg| {
+                d.child(div().text_xs().text_color(p.text_secondary).child(msg))
+            })
     }
 }
 
@@ -78,7 +200,7 @@ pub(crate) fn show(dir: PathBuf, done: Rc<dyn Fn(&mut App)>, window: &mut Window
         let handle = state.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         *made.borrow_mut() = Some(state.clone());
-        let view = cx.new(|_| Names { names: state.clone() });
+        let view = cx.new(|_| Names { names: state.clone(), note: None });
         let (keys, enter) = (state.clone(), state);
         Body {
             view: view.into(),

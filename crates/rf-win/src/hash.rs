@@ -104,6 +104,183 @@ pub fn compute_reader(
     })
 }
 
+/// Result of [`compute_selected`]; maps each requested [`rf_core::folderanalyze::hash_config::HashAlgo`] to lowercase hex.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SelectedHashes {
+    pub digests: std::collections::BTreeMap<rf_core::folderanalyze::hash_config::HashAlgo, String>,
+    pub size: u64,
+}
+
+impl SelectedHashes {
+    pub fn get(&self, algo: rf_core::folderanalyze::hash_config::HashAlgo) -> Option<&str> {
+        self.digests.get(&algo).map(|s| s.as_str())
+    }
+}
+
+const FNV_OFFSET_64: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME_64: u64 = 0x0000_0100_0000_01b3;
+
+fn fnv1a_update(mut h: u64, data: &[u8]) -> u64 {
+    for &b in data {
+        h ^= b as u64;
+        h = h.wrapping_mul(FNV_PRIME_64);
+    }
+    h
+}
+
+/// Computes only the algorithms listed in `algos` in a single streaming pass over `path`.
+pub fn compute_selected(
+    path: &Path,
+    algos: &[rf_core::folderanalyze::hash_config::HashAlgo],
+    progress: &mut dyn FnMut(u64, u64),
+    cancelled: &dyn Fn() -> bool,
+) -> anyhow::Result<SelectedHashes> {
+    let mut f = File::open(path)?;
+    let total = f.metadata()?.len();
+    compute_selected_reader(&mut f, total, algos, progress, cancelled)
+}
+
+/// Same as [`compute_selected`] for any reader (used by unit tests too).
+pub fn compute_selected_reader(
+    r: &mut dyn Read,
+    total: u64,
+    algos: &[rf_core::folderanalyze::hash_config::HashAlgo],
+    progress: &mut dyn FnMut(u64, u64),
+    cancelled: &dyn Fn() -> bool,
+) -> anyhow::Result<SelectedHashes> {
+    use rf_core::folderanalyze::hash_config::HashAlgo as A;
+    use sha3::digest::{Digest as Digest11, ExtendableOutput, Update as Update11, XofReader};
+
+    let has = |a: A| algos.contains(&a);
+    let mut crc32 = has(A::Crc32).then(crc32fast::Hasher::new);
+    let crc32c_alg = crc::Crc::<u32>::new(&crc::CRC_32_ISCSI);
+    let mut crc32c = has(A::Crc32c).then(|| crc32c_alg.digest());
+    let crc64_alg = crc::Crc::<u64>::new(&crc::CRC_64_XZ);
+    let mut crc64xz = has(A::Crc64Xz).then(|| crc64_alg.digest());
+    let mut adler32 = has(A::Adler32).then(adler2::Adler32::new);
+    let mut fnv1a = has(A::Fnv1a64).then_some(FNV_OFFSET_64);
+    let mut xxh32 = has(A::Xxh32).then(|| xxhash_rust::xxh32::Xxh32::new(0));
+    let mut xxh64 = has(A::Xxh64).then(|| xxhash_rust::xxh64::Xxh64::new(0));
+    let mut xxh3_64 = has(A::Xxh3_64).then(xxhash_rust::xxh3::Xxh3::new);
+    let mut xxh3_128 = has(A::Xxh3_128).then(xxhash_rust::xxh3::Xxh3::new);
+
+    let mut md5 = has(A::Md5).then(Md5::new);
+    let mut sha1 = has(A::Sha1).then(Sha1::new);
+    let mut sha224 = has(A::Sha224).then(sha2::Sha224::new);
+    let mut sha256 = has(A::Sha256).then(Sha256::new);
+    let mut sha384 = has(A::Sha384).then(Sha384::new);
+    let mut sha512 = has(A::Sha512).then(Sha512::new);
+    let mut sha512_256 = has(A::Sha512_256).then(sha2::Sha512_256::new);
+
+    let mut sha3_224 = has(A::Sha3_224).then(sha3::Sha3_224::new);
+    let mut sha3_256 = has(A::Sha3_256).then(sha3::Sha3_256::new);
+    let mut sha3_384 = has(A::Sha3_384).then(sha3::Sha3_384::new);
+    let mut sha3_512 = has(A::Sha3_512).then(sha3::Sha3_512::new);
+    let mut keccak256 = has(A::Keccak256).then(sha3::Keccak256::new);
+    let mut shake128 = has(A::Shake128).then(shake::Shake128::default);
+    let mut shake256 = has(A::Shake256).then(shake::Shake256::default);
+
+    let mut blake2s = has(A::Blake2s256).then(blake2::Blake2s256::new);
+    let mut blake2b = has(A::Blake2b512).then(blake2::Blake2b512::new);
+    let mut blake3 = has(A::Blake3).then(blake3::Hasher::new);
+
+    let mut buf = vec![0u8; BUF];
+    let mut done = 0u64;
+    loop {
+        if cancelled() {
+            return Err(Cancelled.into());
+        }
+        let mut n = 0;
+        while n < BUF {
+            let k = r.read(&mut buf[n..])?;
+            if k == 0 {
+                break;
+            }
+            n += k;
+        }
+        if n == 0 {
+            break;
+        }
+        let c = &buf[..n];
+        if let Some(h) = crc32.as_mut() { h.update(c); }
+        if let Some(h) = crc32c.as_mut() { h.update(c); }
+        if let Some(h) = crc64xz.as_mut() { h.update(c); }
+        if let Some(h) = adler32.as_mut() { h.write_slice(c); }
+        if let Some(h) = fnv1a.as_mut() { *h = fnv1a_update(*h, c); }
+        if let Some(h) = xxh32.as_mut() { h.update(c); }
+        if let Some(h) = xxh64.as_mut() { h.update(c); }
+        if let Some(h) = xxh3_64.as_mut() { h.update(c); }
+        if let Some(h) = xxh3_128.as_mut() { h.update(c); }
+
+        if let Some(h) = md5.as_mut() { h.update(c); }
+        if let Some(h) = sha1.as_mut() { h.update(c); }
+        if let Some(h) = sha224.as_mut() { h.update(c); }
+        if let Some(h) = sha256.as_mut() { h.update(c); }
+        if let Some(h) = sha384.as_mut() { h.update(c); }
+        if let Some(h) = sha512.as_mut() { h.update(c); }
+        if let Some(h) = sha512_256.as_mut() { h.update(c); }
+
+        if let Some(h) = sha3_224.as_mut() { Digest11::update(h, c); }
+        if let Some(h) = sha3_256.as_mut() { Digest11::update(h, c); }
+        if let Some(h) = sha3_384.as_mut() { Digest11::update(h, c); }
+        if let Some(h) = sha3_512.as_mut() { Digest11::update(h, c); }
+        if let Some(h) = keccak256.as_mut() { Digest11::update(h, c); }
+        if let Some(h) = shake128.as_mut() { Update11::update(h, c); }
+        if let Some(h) = shake256.as_mut() { Update11::update(h, c); }
+
+        if let Some(h) = blake2s.as_mut() { Digest11::update(h, c); }
+        if let Some(h) = blake2b.as_mut() { Digest11::update(h, c); }
+        if let Some(h) = blake3.as_mut() { h.update(c); }
+
+        done += n as u64;
+        progress(done, total.max(done));
+        if n < BUF {
+            break;
+        }
+    }
+
+    let mut digests = std::collections::BTreeMap::new();
+    if let Some(h) = crc32 { digests.insert(A::Crc32, format!("{:08x}", h.finalize())); }
+    if let Some(h) = crc32c { digests.insert(A::Crc32c, format!("{:08x}", h.finalize())); }
+    if let Some(h) = crc64xz { digests.insert(A::Crc64Xz, format!("{:016x}", h.finalize())); }
+    if let Some(h) = adler32 { digests.insert(A::Adler32, format!("{:08x}", h.checksum())); }
+    if let Some(h) = fnv1a { digests.insert(A::Fnv1a64, format!("{h:016x}")); }
+    if let Some(h) = xxh32 { digests.insert(A::Xxh32, format!("{:08x}", h.digest())); }
+    if let Some(h) = xxh64 { digests.insert(A::Xxh64, format!("{:016x}", h.digest())); }
+    if let Some(h) = xxh3_64 { digests.insert(A::Xxh3_64, format!("{:016x}", h.digest())); }
+    if let Some(h) = xxh3_128 { digests.insert(A::Xxh3_128, format!("{:032x}", h.digest128())); }
+
+    if let Some(h) = md5 { digests.insert(A::Md5, hex(&h.finalize())); }
+    if let Some(h) = sha1 { digests.insert(A::Sha1, hex(&h.finalize())); }
+    if let Some(h) = sha224 { digests.insert(A::Sha224, hex(&h.finalize())); }
+    if let Some(h) = sha256 { digests.insert(A::Sha256, hex(&h.finalize())); }
+    if let Some(h) = sha384 { digests.insert(A::Sha384, hex(&h.finalize())); }
+    if let Some(h) = sha512 { digests.insert(A::Sha512, hex(&h.finalize())); }
+    if let Some(h) = sha512_256 { digests.insert(A::Sha512_256, hex(&h.finalize())); }
+
+    if let Some(h) = sha3_224 { digests.insert(A::Sha3_224, hex(&Digest11::finalize(h))); }
+    if let Some(h) = sha3_256 { digests.insert(A::Sha3_256, hex(&Digest11::finalize(h))); }
+    if let Some(h) = sha3_384 { digests.insert(A::Sha3_384, hex(&Digest11::finalize(h))); }
+    if let Some(h) = sha3_512 { digests.insert(A::Sha3_512, hex(&Digest11::finalize(h))); }
+    if let Some(h) = keccak256 { digests.insert(A::Keccak256, hex(&Digest11::finalize(h))); }
+    if let Some(h) = shake128 {
+        let mut out = [0u8; 32];
+        h.finalize_xof().read(&mut out);
+        digests.insert(A::Shake128, hex(&out));
+    }
+    if let Some(h) = shake256 {
+        let mut out = [0u8; 64];
+        h.finalize_xof().read(&mut out);
+        digests.insert(A::Shake256, hex(&out));
+    }
+
+    if let Some(h) = blake2s { digests.insert(A::Blake2s256, hex(&Digest11::finalize(h))); }
+    if let Some(h) = blake2b { digests.insert(A::Blake2b512, hex(&Digest11::finalize(h))); }
+    if let Some(h) = blake3 { digests.insert(A::Blake3, h.finalize().to_hex().to_string()); }
+
+    Ok(SelectedHashes { digests, size: done })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,5 +314,21 @@ mod tests {
         let e = compute(&p, &mut |_, _| {}, &|| true).unwrap_err();
         assert!(e.downcast_ref::<Cancelled>().is_some());
         std::fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn tier1_selected_vectors() {
+        use rf_core::folderanalyze::hash_config::HashAlgo as A;
+        let mut data: &[u8] = b"abc";
+        let h = compute_selected_reader(&mut data, 3, &A::ALL, &mut |_, _| {}, &|| false).unwrap();
+        assert_eq!(h.get(A::Crc32), Some("352441c2"));
+        assert_eq!(h.get(A::Crc32c), Some("364b3fb7"));
+        assert_eq!(h.get(A::Adler32), Some("024d0127"));
+        assert_eq!(h.get(A::Fnv1a64), Some("e71fa2190541574b"));
+        assert_eq!(h.get(A::Sha224), Some("23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7"));
+        assert_eq!(h.get(A::Sha3_256), Some("3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"));
+        assert_eq!(h.get(A::Keccak256), Some("4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45"));
+        assert_eq!(h.get(A::Blake3), Some("6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"));
+        assert_eq!(h.digests.len(), A::ALL.len());
     }
 }

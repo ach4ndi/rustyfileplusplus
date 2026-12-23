@@ -32,6 +32,60 @@ impl Safety {
             Safety::Red => "Protected",
         }
     }
+
+    /// Plain-English explanation inspired by `AlexSergey/fresher`.
+    pub fn explanation(self) -> &'static str {
+        match self {
+            Safety::Green => "Apps make these again on their own.",
+            Safety::Yellow => "Look before removing; may need re-download or hold state.",
+            Safety::Red => "Only if you are sure; may hold the only copy of your data.",
+        }
+    }
+}
+
+/// 4-level Fresher-style danger zone derived from a `Classification`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DangerZone {
+    Safe,
+    Low,
+    Medium,
+    High,
+}
+
+impl DangerZone {
+    pub fn label(self) -> &'static str {
+        match self {
+            DangerZone::Safe => "Safe",
+            DangerZone::Low => "Low",
+            DangerZone::Medium => "Medium",
+            DangerZone::High => "High",
+        }
+    }
+
+    pub fn meaning(self) -> &'static str {
+        match self {
+            DangerZone::Safe => "Apps make these again on their own.",
+            DangerZone::Low => "Usually safe; you may need to download them again.",
+            DangerZone::Medium => "Look before removing; may hold something you still want.",
+            DangerZone::High => "Only if you are sure; may hold the only copy of your data.",
+        }
+    }
+
+    pub fn from_classification(cls: &Classification) -> Self {
+        match cls.safety {
+            Some(Safety::Green) => {
+                let s = format!("{} {}", cls.category, cls.subcategory).to_ascii_lowercase();
+                if s.contains("package") || s.contains("cargo") || s.contains("npm") || s.contains("pip") || s.contains("nuget") || s.contains("gradle") {
+                    DangerZone::Low
+                } else {
+                    DangerZone::Safe
+                }
+            }
+            Some(Safety::Yellow) => DangerZone::Medium,
+            Some(Safety::Red) => DangerZone::High,
+            None => DangerZone::Medium,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

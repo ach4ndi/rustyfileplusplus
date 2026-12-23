@@ -1143,6 +1143,44 @@ pub fn show_settings(cx: &mut App) -> bool {
     crate::open_main_window_made(Some(Location::Settings), None, None, cx)
 }
 
+/// Opens Settings in a new tab (or activates an existing Settings tab) in the **exact** given window,
+/// never overriding the currently open tool tab and never opening a separate window.
+pub fn open_settings_tab_in(window: &mut Window, cx: &mut App) {
+    let target = window.window_handle();
+    let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
+    for (handle, ws) in list {
+        if handle == target {
+            if let Some(ws) = ws.upgrade() {
+                ws.update(cx, |w, cx| {
+                    if let Some(ix) = w.tabs.iter().position(|t| matches!(t.view().read(cx).location(), Location::Settings)) {
+                        w.activate(ix, window, cx);
+                    } else {
+                        w.open_tab(Location::Settings, window, cx);
+                    }
+                });
+                return;
+            }
+        }
+    }
+    show_settings(cx);
+}
+
+/// Opens a folder path in a new tab in the **exact** given window.
+pub fn open_path_in_tab(path: PathBuf, window: &mut Window, cx: &mut App) {
+    let target = window.window_handle();
+    let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
+    for (handle, ws) in list {
+        if handle == target {
+            if let Some(ws) = ws.upgrade() {
+                ws.update(cx, |w, cx| {
+                    w.open_tab(Location::Path(path), window, cx);
+                });
+                return;
+            }
+        }
+    }
+}
+
 /// The "What's new" page, asked for from outside a window (the About page's row, the one-time offer after an update): the tab that
 /// shows it comes forward, else a tab is opened in the window that was opened last (an Open / Save picker is another app's dialog,
 /// as in `show_settings`), else a window is. Says whether it is taken care of.
@@ -1228,6 +1266,17 @@ pub(crate) fn reload_bins(cx: &mut App) {
 }
 
 /// The disk analyses that are open (any tab, any window).
+pub(crate) fn open_tools(cx: &App) -> Vec<Entity<crate::tool_tab::ToolTabView>> {
+    let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
+    let mut found = Vec::new();
+    for ws in list.iter().filter_map(|(_, ws)| ws.upgrade()) {
+        for t in &ws.read(cx).tabs {
+            found.extend(std::iter::once(&t.left).chain(&t.right).filter_map(|v| v.read(cx).tool_view()));
+        }
+    }
+    found
+}
+
 pub(crate) fn open_analyses(cx: &App) -> Vec<Entity<crate::disk_usage::DiskUsageView>> {
     let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
     let mut found = Vec::new();
@@ -1415,9 +1464,12 @@ pub const SELECT_TAB_PREFIX: &str = "\u{1}select-tab:";
 /// A second launch on a shell folder (a phone, Network…) reaches the running window as this
 /// prefix plus the folder's parsing name (and, in a saved session, a tab and its name).
 pub const SHELL_PREFIX: &str = "rustyfiles-shell:";
+pub const DISK_USAGE_PREFIX: &str = "rustyfiles-diskusage:";
+pub const TOOL_PREFIX: &str = "rustyfiles-tool:";
 
 /// How a tab is kept in the saved session: a folder's path, a search's folder, the Recycle Bin,
-/// Downloads, Settings and shell folders (a phone…) by name; other places come back as Home ("").
+/// Downloads, Settings, Disk Usage, Extra Feature / viewer Tool tabs, and shell folders (a phone…);
+/// other places come back as Home ("").
 fn session_text(loc: &Location) -> String {
     match loc {
         Location::Path(p) => rf_core::history::redact_credentials(&p.to_string_lossy()),
@@ -1426,6 +1478,8 @@ fn session_text(loc: &Location) -> String {
         Location::Downloads => "rustyfiles:downloads".into(),
         // (a Settings tab came back as Home after a restart, Discord 2026-12-20)
         Location::Settings => "rustyfiles:settings".into(),
+        Location::DiskUsage(p) => format!("{DISK_USAGE_PREFIX}{}", p.to_string_lossy()),
+        Location::Tool(k, p) => format!("{TOOL_PREFIX}{}\t{}", k.slug(), p.to_string_lossy()),
         Location::Shell { parsing, name } => format!("{SHELL_PREFIX}{parsing}\t{name}"),
         _ => String::new(),
     }
@@ -1533,6 +1587,17 @@ fn is_device_folder(loc: &Location) -> bool {
 pub fn parse_launch(msg: &str) -> (Location, Option<String>) {
     let m = msg.trim();
     let m = if m == WIN_E_ARG { win_e_place() } else { m };
+    if let Some(rest) = m.strip_prefix(DISK_USAGE_PREFIX) {
+        return (Location::DiskUsage(PathBuf::from(rest)), None);
+    }
+    if let Some(rest) = m.strip_prefix(TOOL_PREFIX) {
+        if let Some((slug, path)) = rest.split_once('\t') {
+            if let Some(kind) = rf_core::ToolKind::from_slug(slug) {
+                return (Location::Tool(kind, PathBuf::from(path)), None);
+            }
+        }
+        return (Location::Home, None);
+    }
     if let Some(rest) = m.strip_prefix(SHELL_PREFIX) {
         let (parsing, name) = rest.split_once('\t').unwrap_or((rest, ""));
         return (Location::Shell { parsing: parsing.to_string(), name: name.to_string() }, None);
@@ -2483,6 +2548,30 @@ impl Workspace {
                 ws.update(cx, |this, cx| this.handle_tc_key(&ev.keystroke, window, cx));
             }
         }));
+        // Image Viewer keyboard navigation (arrow keys, PageUp/PageDown, < > , ., Space, zoom, pan, etc.):
+        // intercepted at the window level so it works even when no child element holds focus.
+        let ws = cx.entity().downgrade();
+        subs.push(cx.intercept_keystrokes(move |ev, window, cx| {
+            if window.window_handle().window_id() != window_id {
+                return;
+            }
+            let Some(ws) = ws.upgrade() else { return };
+            let used = ws.update(cx, |this, cx| {
+                if this.editing_address || crate::prompt::current(window, cx).is_some() {
+                    return false;
+                }
+                let fv = this.active_tab();
+                if !matches!(fv.read(cx).location(), Location::Tool(rf_core::ToolKind::ImageViewer, _)) {
+                    return false;
+                }
+                let Some(tv) = fv.read(cx).tool_view() else { return false };
+                let key_ev = KeyDownEvent { keystroke: ev.keystroke.clone(), is_held: false, prefer_character_input: false };
+                tv.update(cx, |v, cx| v.handle_image_key(&key_ev, cx))
+            });
+            if used {
+                cx.stop_propagation();
+            }
+        }));
         subs.push(cx.subscribe_in(&address, window, |this, input, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => {
                 let from_completion = this.addr_sel.and_then(|i| this.addr_suggest.get(i)).is_some();
@@ -3062,8 +3151,17 @@ impl Workspace {
     /// The tabs as the session keeps them, now ([`session_record`]).
     fn session_now(&self, cx: &App) -> (Vec<String>, Vec<crate::settings::SessionPane>, Vec<crate::settings::SessionTabMark>) {
         let marks = tab_marks(&self.tabs.iter().map(|t| (t.pinned, t.name.clone())).collect::<Vec<_>>());
+        let live_loc = |fv: &Entity<FolderView>, cx: &App| -> Location {
+            let loc = fv.read(cx).location().clone();
+            if let Location::Tool(k, _) = &loc {
+                if let Some(tv) = fv.read(cx).tool_view() {
+                    return Location::Tool(*k, tv.read(cx).target().to_path_buf());
+                }
+            }
+            loc
+        };
         let tabs: Vec<(Location, Option<(Location, bool)>)> =
-            self.tabs.iter().map(|t| (t.left.read(cx).location().clone(), t.right.as_ref().map(|r| (r.read(cx).location().clone(), t.right_active)))).collect();
+            self.tabs.iter().map(|t| (live_loc(&t.left, cx), t.right.as_ref().map(|r| (live_loc(r, cx), t.right_active)))).collect();
         let (left, panes) = session_record(&tabs);
         (left, panes, marks)
     }
@@ -3349,7 +3447,7 @@ impl Workspace {
             }
             FolderEvent::OpenInNewTab(loc) => {
                 // a view asked for by name (disk usage) is what the user wants to see now
-                let wanted = matches!(loc, Location::DiskUsage(_));
+                let wanted = matches!(loc, Location::DiskUsage(_) | Location::Tool(_, _));
                 let front = wanted || cx.global::<crate::settings::Settings>().focus_new_tab;
                 this.open_tab_beside(loc.clone(), None, front, window, cx);
             }
@@ -4376,6 +4474,14 @@ impl Workspace {
                 this.focus_active(window, cx);
                 cx.notify();
             }
+            BulkRenameEvent::OpenAdvanced(paths) => {
+                let dir = paths.first().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("C:\\"));
+                crate::folderanalyze::adv_rename_view::set_next_inputs(paths.clone());
+                this.bulk = None;
+                this._bulk_sub = None;
+                this.open_tab_beside(Location::Tool(rf_core::ToolKind::AdvancedRename, dir), None, true, window, cx);
+                cx.notify();
+            }
         }));
         self.bulk = Some(br);
         cx.notify();
@@ -4902,6 +5008,73 @@ impl Workspace {
                 items.push(Item::action(label, MenuIcon::Lucide(icon), move |_, cx| preview_dock::set_preview_position(cx, pos)).checked(preview_pos == pos));
             }
         }
+        items.push(Item::Separator);
+        items.push(Item::action("Restart app", MenuIcon::Lucide(L::RotateCw), |_, cx| {
+            // Defer past menu close so we never block or quit inside the popup handler.
+            cx.defer(|cx| {
+                if let Ok(exe) = std::env::current_exe() {
+                    match std::process::Command::new(&exe)
+                        .arg("--multi-instance")
+                        .env("RUSTYFILES_MULTI_INSTANCE", "1")
+                        .spawn()
+                    {
+                        Ok(_) => crate::save_and_quit(cx),
+                        Err(e) => log::error!("restart app failed: {e}"),
+                    }
+                }
+            });
+        }));
+        items.push(Item::action("Restart as Administrator", MenuIcon::Lucide(L::Shield), |_, cx| {
+            #[cfg(windows)]
+            {
+                // Defer past menu close and run ShellExecuteW("runas") off the UI thread
+                // so UAC elevation never freezes or suspends the message loop.
+                cx.defer(|cx| {
+                    cx.spawn(async move |cx| {
+                        let (tx, rx) = std::sync::mpsc::channel::<isize>();
+                        std::thread::spawn(move || {
+                            let code = if let Ok(exe) = std::env::current_exe() {
+                                use windows::Win32::UI::Shell::ShellExecuteW;
+                                use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+                                use windows::core::{HSTRING, PCWSTR, w};
+                                let exe_h = HSTRING::from(exe.as_os_str());
+                                let dir_h = exe.parent().map(|d| HSTRING::from(d.as_os_str()));
+                                let dir_p = dir_h.as_ref().map_or(PCWSTR::null(), |h| PCWSTR(h.as_ptr()));
+                                let res = unsafe {
+                                    ShellExecuteW(
+                                        None,
+                                        w!("runas"),
+                                        &exe_h,
+                                        w!("--multi-instance"),
+                                        dir_p,
+                                        SW_SHOWNORMAL,
+                                    )
+                                };
+                                res.0 as isize
+                            } else {
+                                0
+                            };
+                            let _ = tx.send(code);
+                        });
+                        let code = cx.background_executor().spawn(async move { rx.recv().unwrap_or(0) }).await;
+                        if code > 32 {
+                            let _ = cx.update(|cx| crate::save_and_quit(cx));
+                        } else if code != 5 {
+                            log::error!("restart as administrator failed: ShellExecuteW returned {code}");
+                        }
+                    })
+                    .detach();
+                });
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = cx;
+            }
+        }));
+        items.push(Item::Separator);
+        items.push(Item::action(crate::t!("Çıkış"), MenuIcon::Lucide(L::LogOut), |_, cx| {
+            cx.defer(crate::background::quit_all);
+        }));
         let pos = point(px(6.), theme::titlebar_h());
         crate::fluent_menu::show_context(
             Menu {
@@ -7107,6 +7280,7 @@ impl Workspace {
                 .map(|l| match l {
                     Location::Path(p) => p.to_string_lossy().into_owned(),
                     Location::DiskUsage(p) => crate::disk_usage::title(p),
+                    Location::Tool(k, p) => crate::tool_tab::title(*k, p),
                     other => crate::i18n::td(&other.title()),
                 })
                 .collect()
@@ -7324,6 +7498,10 @@ impl Workspace {
                         crate::settings::update(cx, |s| s.picker_search_everywhere = on);
                     }
                     cx.notify();
+                }))
+                .child(mode_btn("omni-adv", L::SlidersHorizontal, false, "Advanced Search", cx, |this, window, cx| {
+                    let dir = this.active_tab().read(cx).current_dir().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("C:\\"));
+                    this.open_tab_beside(Location::Tool(rf_core::ToolKind::AdvancedSearch, dir), None, true, window, cx);
                 }))
             })
             .when(!chrome.compact, |d| {
@@ -7641,18 +7819,22 @@ impl Workspace {
                         };
                         if let Some(dir) = target {
                             crate::disk_usage::set_next_tab(crate::disk_usage::Tab::Usage);
+                            crate::disk_usage::set_tab_label(&dir, crate::disk_usage::Tab::Usage);
                             this.open_tab_beside(Location::DiskUsage(dir), None, true, window, cx);
                         }
                     })
                     .into_any_element()
+                }),
+                // Dropdown menu containing all extra-feature tools (except Disk Analyze).
+                "extratools" => on("extratools").then(|| {
+                    drop("cb-extratools", L::Wrench, None, "Extra Features", true, look("extratools"), cx, |_, _| crate::ctx_menu::BarMenu::ExtraTools).into_any_element()
                 }),
                 // Standalone Duplicate Files Finder tab.
                 "dupes" => on("dupes").then(|| {
                     cmd("cb-dupes", L::Copy, "Find Duplicate Files", in_folder, look("dupes"), cx, |this, window, cx| {
                         let target = this.active_tab().read(cx).current_dir().map(|p| p.to_path_buf());
                         if let Some(dir) = target {
-                            crate::disk_usage::set_next_tab(crate::disk_usage::Tab::Duplicates);
-                            this.open_tab_beside(Location::DiskUsage(dir), None, true, window, cx);
+                            this.open_tab_beside(Location::Tool(rf_core::ToolKind::Duplicates, dir), None, true, window, cx);
                         }
                     })
                     .into_any_element()
@@ -7662,8 +7844,7 @@ impl Workspace {
                     cmd("cb-empty", L::FolderMinus, "Scan Empty Folders", in_folder, look("empty"), cx, |this, window, cx| {
                         let target = this.active_tab().read(cx).current_dir().map(|p| p.to_path_buf());
                         if let Some(dir) = target {
-                            crate::disk_usage::set_next_tab(crate::disk_usage::Tab::EmptyFolders);
-                            this.open_tab_beside(Location::DiskUsage(dir), None, true, window, cx);
+                            this.open_tab_beside(Location::Tool(rf_core::ToolKind::EmptyFolders, dir), None, true, window, cx);
                         }
                     })
                     .into_any_element()
@@ -7673,8 +7854,7 @@ impl Workspace {
                     cmd("cb-compare", L::GitCompareArrows, "Folder & File Compare", in_folder, look("compare"), cx, |this, window, cx| {
                         let target = this.active_tab().read(cx).current_dir().map(|p| p.to_path_buf());
                         if let Some(dir) = target {
-                            crate::disk_usage::set_next_tab(crate::disk_usage::Tab::Compare);
-                            this.open_tab_beside(Location::DiskUsage(dir), None, true, window, cx);
+                            this.open_tab_beside(Location::Tool(rf_core::ToolKind::Compare, dir), None, true, window, cx);
                         }
                     })
                     .into_any_element()
@@ -7683,8 +7863,129 @@ impl Workspace {
                 "health" => on("health").then(|| {
                     cmd("cb-health", L::HeartPulse, "Drive Health (NVMe SMART)", true, look("health"), cx, |this, window, cx| {
                         let target = this.active_tab().read(cx).current_dir().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("C:\\"));
-                        crate::disk_usage::set_next_tab(crate::disk_usage::Tab::Health);
-                        this.open_tab_beside(Location::DiskUsage(target), None, true, window, cx);
+                        this.open_tab_beside(Location::Tool(rf_core::ToolKind::DriveHealth, target), None, true, window, cx);
+                    })
+                    .into_any_element()
+                }),
+                // Standalone Batch Hash tab (hashes selected files/folders or current folder).
+                "hash" => on("hash").then(|| {
+                    cmd("cb-hash", L::Hash, "Batch Hash (Selected / Folder)", in_folder, look("hash"), cx, |this, window, cx| {
+                        let sel = this.active_tab().read(cx).selection_paths();
+                        let dir = this.active_tab().read(cx).current_dir().map(|p| p.to_path_buf());
+                        if let Some(d) = dir {
+                            let inputs = if sel.is_empty() { vec![d.clone()] } else { sel };
+                            crate::folderanalyze::hash_view::set_next_inputs(inputs);
+                            this.open_tab_beside(Location::Tool(rf_core::ToolKind::BatchHash, d), None, true, window, cx);
+                        }
+                    })
+                    .into_any_element()
+                }),
+                // Standalone Batch Timestamps & Attributes tab.
+                "timeattrs" => on("timeattrs").then(|| {
+                    cmd("cb-timeattrs", L::CalendarClock, "Timestamps & Attributes", in_folder, look("timeattrs"), cx, |this, window, cx| {
+                        let sel = this.active_tab().read(cx).selection_paths();
+                        let dir = this.active_tab().read(cx).current_dir().map(|p| p.to_path_buf());
+                        if let Some(d) = dir {
+                            let inputs = if sel.is_empty() { vec![d.clone()] } else { sel };
+                            crate::folderanalyze::time_attrs_view::set_next_inputs(inputs);
+                            this.open_tab_beside(Location::Tool(rf_core::ToolKind::TimeAttrs, d), None, true, window, cx);
+                        }
+                    })
+                    .into_any_element()
+                }),
+                // Standalone Permissions Reporter tab (scans selected directory or open folder).
+                "perm" => on("perm").then(|| {
+                    cmd("cb-perm", L::ShieldAlert, "Permissions Reporter", in_folder, look("perm"), cx, |this, window, cx| {
+                        let sel: Vec<PathBuf> = this.active_tab().read(cx).selection_paths().into_iter().filter(|p| p.is_dir()).collect();
+                        let dir = this.active_tab().read(cx).current_dir().map(|p| p.to_path_buf());
+                        if let Some(d) = dir {
+                            let dirs = if sel.is_empty() { vec![d.clone()] } else { sel };
+                            let root = dirs[0].clone();
+                            crate::folderanalyze::perm_view::set_next_dirs(dirs);
+                            this.open_tab_beside(Location::Tool(rf_core::ToolKind::PermissionsReporter, root), None, true, window, cx);
+                        }
+                    })
+                    .into_any_element()
+                }),
+                // Standalone Folder Monitor tab (watches selected directory or open folder live).
+                "monitor" => on("monitor").then(|| {
+                    cmd("cb-monitor", L::Activity, "Folder Monitor", in_folder, look("monitor"), cx, |this, window, cx| {
+                        let sel: Vec<PathBuf> = this.active_tab().read(cx).selection_paths().into_iter().filter(|p| p.is_dir()).collect();
+                        let dir = this.active_tab().read(cx).current_dir().map(|p| p.to_path_buf());
+                        if let Some(d) = dir {
+                            let dirs = if sel.is_empty() { vec![d.clone()] } else { sel };
+                            let root = dirs[0].clone();
+                            crate::folderanalyze::monitor_view::set_next_dirs(dirs);
+                            this.open_tab_beside(Location::Tool(rf_core::ToolKind::FolderMonitor, root), None, true, window, cx);
+                        }
+                    })
+                    .into_any_element()
+                }),
+                // Standalone 4-step File Organizer tab (Scan -> Analyze -> Review -> Apply).
+                "organizer" => on("organizer").then(|| {
+                    cmd("cb-organizer", L::WandSparkles, "File Organizer", in_folder, look("organizer"), cx, |this, window, cx| {
+                        let sel = this.active_tab().read(cx).selection_paths();
+                        let dir = this.active_tab().read(cx).current_dir().map(|p| p.to_path_buf());
+                        if let Some(d) = dir {
+                            let inputs = if sel.is_empty() { vec![d.clone()] } else { sel };
+                            crate::folderanalyze::smart_organizer_view::set_next_inputs(inputs);
+                            this.open_tab_beside(Location::Tool(rf_core::ToolKind::FileOrganizer, d), None, true, window, cx);
+                        }
+                    })
+                    .into_any_element()
+                }),
+                // Standalone Bulk Create Folders & Text Files from lines.
+                "bulkcreate" => on("bulkcreate").then(|| {
+                    cmd("cb-bulkcreate", L::FolderPlus, "Create Folders & Files from List", in_folder, look("bulkcreate"), cx, |this, window, cx| {
+                        if let Some(d) = this.active_tab().read(cx).current_dir().map(|p| p.to_path_buf()) {
+                            this.open_tab_beside(Location::Tool(rf_core::ToolKind::BulkCreate, d), None, true, window, cx);
+                        }
+                    })
+                    .into_any_element()
+                }),
+                // Standalone Split & Combine File tab.
+                "splitcombine" => on("splitcombine").then(|| {
+                    cmd("cb-splitcombine", L::Scissors, "Split & Combine File", in_folder, look("splitcombine"), cx, |this, window, cx| {
+                        let sel = this.active_tab().read(cx).selection_paths();
+                        let dir = this.active_tab().read(cx).current_dir().map(|p| p.to_path_buf());
+                        if let Some(d) = dir {
+                            let inputs = if sel.is_empty() { vec![d.clone()] } else { sel };
+                            crate::folderanalyze::split_combine_view::set_next_inputs(inputs);
+                            this.open_tab_beside(Location::Tool(rf_core::ToolKind::SplitCombine, d), None, true, window, cx);
+                        }
+                    })
+                    .into_any_element()
+                }),
+                // Standalone NTFS Tools tab (ADS & Zone.Identifier, USN Journal, Volume Info).
+                "ntfstools" => on("ntfstools").then(|| {
+                    cmd("cb-ntfstools", L::Database, "NTFS Tools (Streams / USN / Volume)", in_folder, look("ntfstools"), cx, |this, window, cx| {
+                        let sel = this.active_tab().read(cx).selection_paths();
+                        let dir = this.active_tab().read(cx).current_dir().map(|p| p.to_path_buf());
+                        let target = sel.into_iter().next().or(dir);
+                        if let Some(t) = target {
+                            this.open_tab_beside(Location::Tool(rf_core::ToolKind::NtfsTools, t), None, true, window, cx);
+                        }
+                    })
+                    .into_any_element()
+                }),
+                // Standalone Time Machine tab (VSS Shadow Copies).
+                "timemachine" => on("timemachine").then(|| {
+                    cmd("cb-timemachine", L::Clock, "Time Machine (Previous Versions)", in_folder, look("timemachine"), cx, |this, window, cx| {
+                        if let Some(d) = this.active_tab().read(cx).current_dir().map(|p| p.to_path_buf()) {
+                            this.open_tab_beside(Location::Tool(rf_core::ToolKind::TimeMachine, d), None, true, window, cx);
+                        }
+                    })
+                    .into_any_element()
+                }),
+                // Standalone File Locker / Unlocker tab.
+                "locker" => on("locker").then(|| {
+                    cmd("cb-locker", L::Lock, "File Locker / Unlocker", in_folder, look("locker"), cx, |this, window, cx| {
+                        let sel = this.active_tab().read(cx).selection_paths();
+                        let dir = this.active_tab().read(cx).current_dir().map(|p| p.to_path_buf());
+                        let target = sel.into_iter().next().or(dir);
+                        if let Some(t) = target {
+                            this.open_tab_beside(Location::Tool(rf_core::ToolKind::FileLocker, t), None, true, window, cx);
+                        }
                     })
                     .into_any_element()
                 }),
@@ -8103,6 +8404,19 @@ impl Workspace {
                 crumbs
             }
             Location::DiskUsage(path) => vec![(crate::disk_usage::title(path), loc.clone())],
+            Location::Tool(kind, path) => {
+                if *kind == rf_core::ToolKind::ImageViewer {
+                    let live = self
+                        .active_tab()
+                        .read(cx)
+                        .tool_view()
+                        .map(|tv| tv.read(cx).target().to_path_buf())
+                        .unwrap_or_else(|| path.clone());
+                    vec![(format!("Image Viewer — {}", live.display()), loc.clone())]
+                } else {
+                    vec![(crate::tool_tab::title(*kind, path), loc.clone())]
+                }
+            }
             // the tag's own name, as the tab says it ("Tag: Red"), not the bare word (a Discord report: the address bar said "Tag")
             Location::Tag(_) => vec![(self.active_tab().read(cx).title(cx), loc.clone())],
             other => vec![(crate::i18n::td(&other.title()), other.clone())],
@@ -11332,7 +11646,7 @@ impl Render for Workspace {
         // where a running operation's progress is shown; a strip brings the status bar up on Home and Settings too
         let surface = crate::transfer_view::surface(cx.global::<crate::settings::Settings>().transfer_progress, show_statusbar, self.picker.is_some());
         let strip_due = surface == crate::transfer_view::Surface::Strip && crate::transfer_view::strip_due(&self.ops, cx);
-        let show_statusbar = show_statusbar && (strip_due || !matches!(self.active_tab().read(cx).location(), Location::Home | Location::Settings | Location::WhatsNew));
+        let show_statusbar = show_statusbar && (strip_due || !matches!(self.active_tab().read(cx).location(), Location::Home | Location::Settings | Location::WhatsNew | Location::DiskUsage(_) | Location::Tool(_, _)));
         use crate::settings::BackdropPref;
         // RUSTYFILES_GLASS=1 forces Glass for this run (nothing is saved); a window whose glass failed is on Mica until the setting changes
         if self.backdrop_pref_seen != Some(backdrop) {
@@ -11462,7 +11776,9 @@ impl Render for Workspace {
         // Adaptive layout (as Files does): a narrow window gives the list its room first by
         // hiding the preview, then the sidebar. The settings themselves are not changed.
         let side_w = if self.sidebar_rail { RAIL_W } else { self.sidebar_w };
-        let show_sidebar = main_sidebar_visible(self.sidebar_open, self.compact.is_some(), self.viewport_w, side_w, vtab_w);
+        // Feature/tool tabs (Disk Report, Duplicates, Empty Folders, Compare, Health, Viewers) hide the folder sidebar for full width.
+        let on_tool_tab = matches!(self.active_tab().read(cx).location(), Location::DiskUsage(_) | Location::Tool(_, _));
+        let show_sidebar = !on_tool_tab && main_sidebar_visible(self.sidebar_open, self.compact.is_some(), self.viewport_w, side_w, vtab_w);
         // (at the right this is the old rule, `viewport_w >= preview_w + LIST_MIN + sidebar`; at the bottom the height decides)
         let preview_bottom = self.preview_at_bottom(cx);
         let side_used = if show_sidebar { side_w } else { 0. };

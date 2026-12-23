@@ -58,6 +58,7 @@ mod hd_history;
 mod downloads_view;
 mod archive_dialog;
 mod new_folders;
+mod paste_special;
 mod tc_confirm;
 mod archive_view;
 mod bookmarks;
@@ -68,7 +69,9 @@ mod conflict_dialog;
 mod ctx_menu;
 mod nav_anim;
 mod disk_dupes;
+mod disk_sunburst;
 mod disk_usage;
+pub mod tool_tab;
 #[cfg(windows)]
 pub mod dock;
 #[cfg(windows)]
@@ -752,7 +755,7 @@ pub(crate) fn quit_when_idle(cx: &mut App) {
 
 /// The session/placement save on window close runs on a helper thread; write once more here,
 /// synchronously, so quitting cannot cut it off (a small file, only at exit).
-fn save_and_quit(cx: &mut App) {
+pub(crate) fn save_and_quit(cx: &mut App) {
     // The quit and a second launch's request meet here (GitHub issue 15): a request that was taken and is not acted on yet stops the
     // quit (it opens a window, and that keeps the process); once the quit goes ahead, requests are refused with `leaving` and the
     // second launch shows its folder itself. Without this a folder opened while the app was quitting was forwarded to a process
@@ -885,7 +888,7 @@ fn hands_over_early(multi_instance: bool, default_file_manager: bool, is_dir: Op
 fn early_handover() -> bool {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(message) = plain_folder_launch(&args) else { return false };
-    let multi = std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_some();
+    let multi = std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_some() || std::env::args().any(|a| a == "--multi-instance");
     let default_file_manager = !multi && rf_win::default_fm::is_enabled(rf_win::default_fm::CLASSES);
     let is_dir = if multi || default_file_manager { None } else { is_dir_bounded(PathBuf::from(&message), std::time::Duration::from_secs(2)) };
     if !hands_over_early(multi, default_file_manager, is_dir) {
@@ -1319,8 +1322,8 @@ pub fn main() {
     let new_window = arg.as_deref() == Some(rf_win::jumplist::NEW_WINDOW_ARG);
     // `--downloads`: HyperDownload's window (a running rustyfiles opens it; a first start opens it beside its own window)
     let downloads_window = arg.as_deref() == Some(downloads_view::LAUNCH_ARG);
-    // (`--hd-follow=` is not a folder either: it was handed to Explorer, which opened Documents, and the download was never shown)
-    let arg = arg.filter(|_| !new_window && !downloads_window && hd_follow.is_none());
+    // (`--hd-follow=` and `--multi-instance` are not folders either: otherwise they get handed to Explorer and this process exits!)
+    let arg = arg.filter(|a| !new_window && !downloads_window && hd_follow.is_none() && a != "--multi-instance");
     let win_e = arg.as_deref() == Some(workspace::WIN_E_ARG);
     let explicit_this_pc = win_e || arg.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(workspace::WIN_E_PLACE));
     // Win+E starting a fresh process opens where File Explorer is set to open (This PC or Home).
@@ -1550,7 +1553,7 @@ pub fn main() {
         _ => String::new(),
     };
     // RUSTYFILES_MULTI_INSTANCE=1 skips forwarding (automated tests run several copies).
-    let multi = std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_some() || bar_preview || dock || snip_only;
+    let multi = std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_some() || std::env::args().any(|a| a == "--multi-instance") || bar_preview || dock || snip_only;
     // the dock is a single instance of its own group: a second `--dock` greets the first and ends; the guard lives to the end
     let dock_instance = if dock {
         match dock::acquire() {

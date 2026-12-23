@@ -20,15 +20,15 @@ pub const GAP: &str = "gap";
 
 /// The left group in the ordinary look, as it always stood.
 /// (the three selection commands, issue 406, and the View menu's switches, issue 405, are off unless asked for, as Undo and Redo)
-pub const DEFAULT: [&str; 33] = [
-    "new", "newfolder", SEP, "cut", "copy", "paste", "rename", "share", "ferry", "delete", "props", "report", "dupes", "empty", "compare", "health", "edit", "terminal", "terminaladmin", "hidden", "extensions", "dual", "shelf", "refresh",
+pub const DEFAULT: [&str; 30] = [
+    "new", "newfolder", SEP, "cut", "copy", "paste", "rename", "share", "ferry", "delete", "props", "report", "extratools", "edit", "terminal", "terminaladmin", "hidden", "extensions", "dual", "shelf", "refresh",
     "undo", "redo", "selectall", "selectnone", "invertsel", "selectsame", "compress", "extract", "more",
 ];
 
 /// The left group in the Windows File Explorer look (Sort and View stand in it there, Properties at its end).
-pub const DEFAULT_EXPLORER: [&str; 36] = [
+pub const DEFAULT_EXPLORER: [&str; 33] = [
     "new", "newfolder", SEP, "cut", "copy", "paste", "rename", "share", "ferry", "delete", "edit", "terminal", "terminaladmin", "hidden", "extensions", "dual", "shelf", "refresh", "undo",
-    "redo", "selectall", "selectnone", "invertsel", "selectsame", "compress", "extract", SEP, "sort", "view", "more", "props", "report", "dupes", "empty", "compare", "health",
+    "redo", "selectall", "selectnone", "invertsel", "selectsame", "compress", "extract", SEP, "sort", "view", "more", "props", "report", "extratools",
 ];
 
 fn default_of(explorer: bool) -> &'static [&'static str] {

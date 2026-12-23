@@ -22,6 +22,7 @@ use crate::theme::{self, Palette};
 
 pub enum BulkRenameEvent {
     Close,
+    OpenAdvanced(Vec<PathBuf>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -577,6 +578,13 @@ impl Render for BulkRename {
                     .text_sm()
                     .text_color(if conflicts > 0 || has_errors { p.danger } else { p.text_secondary })
                     .child(status),
+            )
+            .child(
+                button("br-adv", "Advanced Bulk Rename →", false, true, &p)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let paths: Vec<PathBuf> = this.names.iter().map(|n| this.dir.join(n)).collect();
+                        cx.emit(BulkRenameEvent::OpenAdvanced(paths));
+                    })),
             )
             .child(
                 button("br-cancel", if has_errors { t!("Kapat") } else { t!("İptal") }, false, true, &p)

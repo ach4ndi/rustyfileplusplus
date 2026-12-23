@@ -634,8 +634,151 @@ impl FolderView {
         if full && single_dir && crate::archive_view::split(&target_dir).is_none() && !rf_win::ftp::is_remote(&target_dir) {
             let d = target_dir.clone();
             v.push(Item::action(t!("Disk kullanımını göster"), icon(L::ChartPie), act(me, move |_, _, cx| {
+                crate::disk_usage::set_next_tab(crate::disk_usage::Tab::Usage);
+                crate::disk_usage::set_tab_label(&d, crate::disk_usage::Tab::Usage);
                 cx.emit(FolderEvent::OpenInNewTab(Location::DiskUsage(d.clone())))
             })));
+            // Folder Compare submenu: open new or send to any currently open Compare tab (Left / Right).
+            let mut cmp_items: Vec<Item> = Vec::new();
+            let d_new = target_dir.clone();
+            cmp_items.push(Item::action("New Compare (Left)", icon(L::GitCompareArrows), act(me, move |_, _, cx| {
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::Compare, d_new.clone())))
+            })));
+            let open_cmps: Vec<Entity<crate::tool_tab::ToolTabView>> = crate::workspace::open_tools(cx)
+                .into_iter()
+                .filter(|e| e.read(cx).is_compare())
+                .collect();
+            if open_cmps.len() == 1 {
+                let target_tab = open_cmps[0].clone();
+                let (d_l, d_r) = (target_dir.clone(), target_dir.clone());
+                let (t_l, t_r) = (target_tab.clone(), target_tab);
+                cmp_items.push(Item::Separator);
+                cmp_items.push(Item::action("Set as Left", icon(L::ArrowLeftToLine), act(me, move |_, _, cx| {
+                    t_l.update(cx, |v, cx| v.set_compare_left(d_l.clone(), cx));
+                })));
+                cmp_items.push(Item::action("Set as Right", icon(L::ArrowRightToLine), act(me, move |_, _, cx| {
+                    t_r.update(cx, |v, cx| v.set_compare_right(d_r.clone(), cx));
+                })));
+            } else if open_cmps.len() > 1 {
+                cmp_items.push(Item::Separator);
+                for (i, tab) in open_cmps.into_iter().enumerate() {
+                    let lbl = tab.read(cx).compare_label();
+                    let (d_l, d_r) = (target_dir.clone(), target_dir.clone());
+                    let (t_l, t_r) = (tab.clone(), tab);
+                    cmp_items.push(Item::sub(
+                        format!("#{} {}", i + 1, lbl),
+                        icon(L::GitCompareArrows),
+                        vec![
+                            Item::action("Set as Left", icon(L::ArrowLeftToLine), act(me, move |_, _, cx| {
+                                t_l.update(cx, |v, cx| v.set_compare_left(d_l.clone(), cx));
+                            })),
+                            Item::action("Set as Right", icon(L::ArrowRightToLine), act(me, move |_, _, cx| {
+                                t_r.update(cx, |v, cx| v.set_compare_right(d_r.clone(), cx));
+                            })),
+                        ],
+                    ));
+                }
+            }
+            v.push(Item::sub("Folder Compare", icon(L::GitCompareArrows), cmp_items));
+        }
+        // Git Log / Graph & Git File History: ALWAYS shown inside a Git repository (no Shift required).
+        if single_dir && crate::folderanalyze::git_view::find_repo_root(&target_dir).is_some() {
+            let g = target_dir.clone();
+            v.push(Item::action("Git Log / Graph", icon(L::GitBranch), act(me, move |_, _, cx| {
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::GitLog, g.clone())));
+            })));
+        }
+        if items.len() == 1 && !single_dir && crate::folderanalyze::git_view::find_repo_root(&items[0]).is_some() {
+            let gf = items[0].clone();
+            v.push(Item::action("Git File History", icon(L::Clock), act(me, move |_, _, cx| {
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::GitHistory, gf.clone())));
+            })));
+        }
+        let mut extra_menu: Vec<Item> = Vec::new();
+        if !items.is_empty() {
+            let queued_hash: Vec<PathBuf> = items.to_vec();
+            let target_hash = target_dir.clone();
+            extra_menu.push(Item::action("Calculate Hashes (New Tab)", icon(L::Hash), act(me, move |_, _, cx| {
+                crate::folderanalyze::hash_view::set_next_inputs(queued_hash.clone());
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::BatchHash, target_hash.clone())));
+            })));
+            let queued_ta: Vec<PathBuf> = items.to_vec();
+            let target_ta = target_dir.clone();
+            extra_menu.push(Item::action("Change Timestamps & Attributes (New Tab)", icon(L::CalendarClock), act(me, move |_, _, cx| {
+                crate::folderanalyze::time_attrs_view::set_next_inputs(queued_ta.clone());
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::TimeAttrs, target_ta.clone())));
+            })));
+            let queued_org: Vec<PathBuf> = items.to_vec();
+            let target_org = target_dir.clone();
+            extra_menu.push(Item::action("File Organizer (New Tab)", icon(L::WandSparkles), act(me, move |_, _, cx| {
+                crate::folderanalyze::smart_organizer_view::set_next_inputs(queued_org.clone());
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::FileOrganizer, target_org.clone())));
+            })));
+            let queued_sc: Vec<PathBuf> = items.to_vec();
+            let target_sc = target_dir.clone();
+            extra_menu.push(Item::action("Split / Combine File (New Tab)", icon(L::Scissors), act(me, move |_, _, cx| {
+                crate::folderanalyze::split_combine_view::set_next_inputs(queued_sc.clone());
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::SplitCombine, target_sc.clone())));
+            })));
+            if items.len() == 1 {
+                let nt = items[0].clone();
+                let hx = items[0].clone();
+                let qt = items[0].clone();
+                let lk = items[0].clone();
+                extra_menu.push(Item::Separator);
+                extra_menu.push(Item::action("Inspect NTFS / Streams (New Tab)", icon(L::Database), act(me, move |_, _, cx| {
+                    cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::NtfsTools, nt.clone())));
+                })));
+                extra_menu.push(Item::action("Check File Locks / Unlocker (New Tab)", icon(L::Lock), act(me, move |_, _, cx| {
+                    cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::FileLocker, lk.clone())));
+                })));
+                if !single_dir {
+                    extra_menu.push(Item::action("Open in Hex Viewer (New Tab)", icon(L::Binary), act(me, move |_, _, cx| {
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::HexViewer, hx.clone())));
+                    })));
+                    extra_menu.push(Item::action("Quick Triage (Strings / Indicators)", icon(L::ScanSearch), act(me, move |_, _, cx| {
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::QuickTriage, qt.clone())));
+                    })));
+                }
+            }
+            let queued: Vec<String> = items.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            extra_menu.push(Item::Separator);
+            extra_menu.push(Item::action("Add to Duplicate Scan List", icon(L::Copy), act(me, move |_, _, _| {
+                if let Some(dir) = crate::settings::app_dir() {
+                    let mut o = rf_core::folderanalyze::dupes_config::DuplicateOptions::load(&dir);
+                    for s in &queued {
+                        if !o.scan_folders.contains(s) {
+                            o.scan_folders.push(s.clone());
+                        }
+                    }
+                    o.save(&dir);
+                }
+            })));
+        }
+        if single_dir {
+            let pr = target_dir.clone();
+            extra_menu.push(Item::action("Permissions Reporter (New Tab)", icon(L::ShieldAlert), act(me, move |_, _, cx| {
+                crate::folderanalyze::perm_view::set_next_dirs(vec![pr.clone()]);
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::PermissionsReporter, pr.clone())));
+            })));
+            let fm = target_dir.clone();
+            extra_menu.push(Item::action("Monitor Folder (New Tab)", icon(L::Activity), act(me, move |_, _, cx| {
+                crate::folderanalyze::monitor_view::set_next_dirs(vec![fm.clone()]);
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::FolderMonitor, fm.clone())));
+            })));
+            let ef = target_dir.to_string_lossy().into_owned();
+            extra_menu.push(Item::action("Add to Empty Folder Scan List", icon(L::FolderMinus), act(me, move |_, _, _| {
+                if let Some(dir) = crate::settings::app_dir() {
+                    let mut o = rf_core::folderanalyze::empty_dirs::EmptyDirSettings::load(&dir);
+                    if !o.scan_folders.contains(&ef) {
+                        o.scan_folders.push(ef.clone());
+                        o.save(&dir);
+                    }
+                }
+            })));
+        }
+        if !extra_menu.is_empty() {
+            v.push(Item::sub("Extra Features", icon(L::Wrench), extra_menu));
         }
         match pin_kind(items, single_dir).filter(|_| mp.pin) {
             Some(false) => {
@@ -1010,7 +1153,7 @@ impl FolderView {
         // (the archive's top level is the archive FILE, which exists: only a real folder is not inside one, issue 447)
         let in_archive = crate::archive_view::split(dir).is_some() && !dir.is_dir();
         if !in_archive {
-            v.push(Item::action(t!("Kısayol yapıştır"), icon(L::ClipboardPaste), act(me, |v, w, cx| v.paste_shortcuts(w, cx))).enabled(rf_win::clipboard::has_files()));
+            v.push(Item::sub("Paste Special", icon(L::ClipboardPaste), crate::paste_special::menu_items(me.clone(), dir)));
         }
         // HyperDownload installed: a link downloaded into this folder (it was only in the command palette)
         if !in_archive && !rf_win::ftp::is_remote(dir) && crate::addons::installed(crate::hyperdownload::ID).is_some() {
@@ -1026,6 +1169,60 @@ impl FolderView {
             v.push(Item::action(t!("Disk kullanımını göster"), icon(L::ChartPie), act(me, move |_, _, cx| {
                 cx.emit(FolderEvent::OpenInNewTab(Location::DiskUsage(d.clone())))
             })));
+            if crate::folderanalyze::git_view::find_repo_root(dir).is_some() {
+                let g = dir.to_path_buf();
+                v.push(Item::action("Git Log / Graph", icon(L::GitBranch), act(me, move |_, _, cx| {
+                    cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::GitLog, g.clone())));
+                })));
+            }
+            let mut extra_bg: Vec<Item> = Vec::new();
+            let h = dir.to_path_buf();
+            extra_bg.push(Item::action("Calculate Hashes (New Tab)", icon(L::Hash), act(me, move |_, _, cx| {
+                crate::folderanalyze::hash_view::set_next_inputs(vec![h.clone()]);
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::BatchHash, h.clone())));
+            })));
+            let ta = dir.to_path_buf();
+            extra_bg.push(Item::action("Change Timestamps & Attributes (New Tab)", icon(L::CalendarClock), act(me, move |_, _, cx| {
+                crate::folderanalyze::time_attrs_view::set_next_inputs(vec![ta.clone()]);
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::TimeAttrs, ta.clone())));
+            })));
+            let pr = dir.to_path_buf();
+            extra_bg.push(Item::action("Permissions Reporter (New Tab)", icon(L::ShieldAlert), act(me, move |_, _, cx| {
+                crate::folderanalyze::perm_view::set_next_dirs(vec![pr.clone()]);
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::PermissionsReporter, pr.clone())));
+            })));
+            let fm = dir.to_path_buf();
+            extra_bg.push(Item::action("Monitor Folder (New Tab)", icon(L::Activity), act(me, move |_, _, cx| {
+                crate::folderanalyze::monitor_view::set_next_dirs(vec![fm.clone()]);
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::FolderMonitor, fm.clone())));
+            })));
+            let org = dir.to_path_buf();
+            extra_bg.push(Item::action("File Organizer (New Tab)", icon(L::WandSparkles), act(me, move |_, _, cx| {
+                crate::folderanalyze::smart_organizer_view::set_next_inputs(vec![org.clone()]);
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::FileOrganizer, org.clone())));
+            })));
+            let bc = dir.to_path_buf();
+            extra_bg.push(Item::action("Create Folders & Files from List…", icon(L::FolderPlus), act(me, move |_, _, cx| {
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::BulkCreate, bc.clone())));
+            })));
+            extra_bg.push(Item::Separator);
+            let nt = dir.to_path_buf();
+            extra_bg.push(Item::action("Inspect NTFS / Streams (New Tab)", icon(L::Database), act(me, move |_, _, cx| {
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::NtfsTools, nt.clone())));
+            })));
+            let tm = dir.to_path_buf();
+            extra_bg.push(Item::action("Time Machine (Previous Versions)", icon(L::Clock), act(me, move |_, _, cx| {
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::TimeMachine, tm.clone())));
+            })));
+            let tl = dir.to_path_buf();
+            extra_bg.push(Item::action("Metadata Timeline (MACB)", icon(L::CalendarDays), act(me, move |_, _, cx| {
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::Timeline, tl.clone())));
+            })));
+            let lk = dir.to_path_buf();
+            extra_bg.push(Item::action("Check File Locks / Unlocker (New Tab)", icon(L::Lock), act(me, move |_, _, cx| {
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::FileLocker, lk.clone())));
+            })));
+            v.push(Item::sub("Extra Features", icon(L::Wrench), extra_bg));
         }
         let show_hidden = self.filter.show_hidden;
         if mp.show_hidden {
@@ -1259,6 +1456,8 @@ pub enum BarMenu {
     /// The "…" button: undo and redo, the selection commands, the folder's properties, Settings (issue 55: as Explorer's "See more"
     /// menu has them).
     More,
+    /// Dropdown grouping all extra-feature tool tabs (except Disk Analyze, which stays on the toolbar).
+    ExtraTools,
     /// Layout + view toggles; the flags are workspace state shown as check marks.
     View { dual: bool, shelf: bool },
     /// The optional Compress button: the "Sıkıştır" submenu for the selection (discussion 677).
@@ -1277,7 +1476,7 @@ impl FolderView {
         let sort_menu = matches!(&which, BarMenu::Sort);
         let layout_menu = matches!(&which, BarMenu::View { .. });
         let original_icons = explorer_theme && (new_menu || sort_menu || layout_menu);
-        let context_style = matches!(&which, BarMenu::More) || original_icons;
+        let context_style = matches!(&which, BarMenu::More | BarMenu::ExtraTools) || original_icons;
         let items = match which {
             BarMenu::New => {
                 let Some(dir) = self.current_dir() else { return };
@@ -1397,6 +1596,78 @@ impl FolderView {
                     (MORE_EXIT, Item::action(t!("Çıkış"), icon(L::LogOut), |_, cx| cx.defer(crate::background::quit_all))),
                 ];
                 crate::fluent_menu::without_stray_separators(keyed.into_iter().filter(|(k, _)| k.is_empty() || !left_out(k)).map(|(_, it)| it).collect())
+            }
+            BarMenu::ExtraTools => {
+                let dir = self.current_dir().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("C:\\"));
+                let sel = self.selection_paths();
+                let sel_or_dir = if sel.is_empty() { vec![dir.clone()] } else { sel.clone() };
+                let dirs_only: Vec<PathBuf> = sel.iter().filter(|p| p.is_dir()).cloned().collect();
+                let target_dirs = if dirs_only.is_empty() { vec![dir.clone()] } else { dirs_only };
+                let single_target = sel.first().cloned().unwrap_or_else(|| dir.clone());
+
+                let (d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11, d12, d13, d14) = (
+                    dir.clone(), dir.clone(), dir.clone(), dir.clone(), dir.clone(), dir.clone(),
+                    target_dirs[0].clone(), target_dirs[0].clone(), dir.clone(), dir.clone(), dir.clone(),
+                    single_target.clone(), dir.clone(), single_target.clone(),
+                );
+                let (h_in, ta_in, pm_in, mn_in, og_in, sc_in) = (
+                    sel_or_dir.clone(), sel_or_dir.clone(), target_dirs.clone(), target_dirs.clone(),
+                    sel_or_dir.clone(), sel_or_dir.clone(),
+                );
+
+                vec![
+                    Item::action("Find Duplicate Files", icon(L::Copy), act(&me, move |_, _, cx| {
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::Duplicates, d1.clone())));
+                    })),
+                    Item::action("Scan Empty Folders", icon(L::FolderMinus), act(&me, move |_, _, cx| {
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::EmptyFolders, d2.clone())));
+                    })),
+                    Item::action("Folder & File Compare", icon(L::GitCompareArrows), act(&me, move |_, _, cx| {
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::Compare, d3.clone())));
+                    })),
+                    Item::action("Drive Health (NVMe SMART)", icon(L::HeartPulse), act(&me, move |_, _, cx| {
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::DriveHealth, d4.clone())));
+                    })),
+                    Item::Separator,
+                    Item::action("Batch Hash (Selected / Folder)", icon(L::Hash), act(&me, move |_, _, cx| {
+                        crate::folderanalyze::hash_view::set_next_inputs(h_in.clone());
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::BatchHash, d5.clone())));
+                    })),
+                    Item::action("Timestamps & Attributes", icon(L::CalendarClock), act(&me, move |_, _, cx| {
+                        crate::folderanalyze::time_attrs_view::set_next_inputs(ta_in.clone());
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::TimeAttrs, d6.clone())));
+                    })),
+                    Item::action("File Organizer", icon(L::WandSparkles), act(&me, move |_, _, cx| {
+                        crate::folderanalyze::smart_organizer_view::set_next_inputs(og_in.clone());
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::FileOrganizer, d9.clone())));
+                    })),
+                    Item::action("Create Folders & Files from List", icon(L::FolderPlus), act(&me, move |_, _, cx| {
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::BulkCreate, d10.clone())));
+                    })),
+                    Item::action("Split & Combine File", icon(L::Scissors), act(&me, move |_, _, cx| {
+                        crate::folderanalyze::split_combine_view::set_next_inputs(sc_in.clone());
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::SplitCombine, d11.clone())));
+                    })),
+                    Item::Separator,
+                    Item::action("Permissions Reporter", icon(L::ShieldAlert), act(&me, move |_, _, cx| {
+                        crate::folderanalyze::perm_view::set_next_dirs(pm_in.clone());
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::PermissionsReporter, d7.clone())));
+                    })),
+                    Item::action("Folder Monitor", icon(L::Activity), act(&me, move |_, _, cx| {
+                        crate::folderanalyze::monitor_view::set_next_dirs(mn_in.clone());
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::FolderMonitor, d8.clone())));
+                    })),
+                    Item::Separator,
+                    Item::action("NTFS Tools (Streams / USN / Volume)", icon(L::Database), act(&me, move |_, _, cx| {
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::NtfsTools, d12.clone())));
+                    })),
+                    Item::action("Time Machine (Previous Versions)", icon(L::Clock), act(&me, move |_, _, cx| {
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::TimeMachine, d13.clone())));
+                    })),
+                    Item::action("File Locker / Unlocker", icon(L::Lock), act(&me, move |_, _, cx| {
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::FileLocker, d14.clone())));
+                    })),
+                ]
             }
             BarMenu::Sort => {
                 // Files' layout: Sort ▸ / Group ▸, then the folder/file order; these apply to
@@ -2773,14 +3044,106 @@ fn send_to_items(targets: Vec<SendTarget>, drives: Vec<(PathBuf, String, L)>, it
 /// "Loading…" (issue 2115).
 /// `others` (Linux): the programs of "Choose another app", which is then their submenu.
 fn open_with_pending(me: &Me, own: Vec<OwnProgram>, ext: Option<String>, apps: Vec<rf_win::openwith::App>, others: Vec<rf_win::openwith::App>, items: Vec<PathBuf>, cx: &mut App) -> Pending {
-    let mut rows: Vec<Item> = own
-        .into_iter()
-        .map(|(program, picture)| {
-            let picture = picture.as_ref().and_then(crate::image_cache::to_render_image).map(MenuIcon::Image).unwrap_or_else(|| icon(L::AppWindow));
-            let label = rf_core::openrules::program_label(&program);
-            Item::action(label, picture, act(me, move |v, window, cx| v.open_selection_in(program.clone(), window, cx)))
-        })
-        .collect();
+    let mut rows: Vec<Item> = Vec::new();
+    // Internal viewers appear first in "Open with".
+    if let [target] = items.as_slice() {
+        if rf_core::folderanalyze::font_config::is_font_file(target) {
+            let p = target.clone();
+            rows.push(Item::action("Font Viewer (rustyfiles)", icon(L::Type), act(me, move |_, _, cx| {
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::FontViewer, p.clone())));
+            })));
+        } else if rf_core::folderanalyze::media_config::is_comic_file(target) {
+            let p = target.clone();
+            rows.push(Item::action("Comic Viewer (rustyfiles)", icon(L::BookOpen), act(me, move |_, _, cx| {
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::ComicViewer, p.clone())));
+            })));
+        } else if rf_core::folderanalyze::media_config::is_epub_file(target) {
+            let p = target.clone();
+            rows.push(Item::action("EPUB Reader (rustyfiles)", icon(L::BookText), act(me, move |_, _, cx| {
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::EpubViewer, p.clone())));
+            })));
+        } else if rf_core::folderanalyze::media_config::is_image_file(target) {
+            let p = target.clone();
+            rows.push(Item::action("Image Viewer (rustyfiles)", icon(L::Image), act(me, move |_, _, cx| {
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::ImageViewer, p.clone())));
+            })));
+        }
+    }
+    // Custom File Associations (from config\file_associations.json), separated from system apps.
+    if let Some(cfg_dir) = crate::settings::app_dir() {
+        let assoc = rf_core::folderanalyze::file_assoc::FileAssocConfig::load(&cfg_dir);
+        let base_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf));
+        let first_ext = items
+            .first()
+            .and_then(|p| p.extension())
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase());
+        let is_dir = items.first().is_some_and(|p| p.is_dir());
+        let mut custom_rows: Vec<Item> = Vec::new();
+        for rule in &assoc.rules {
+            if !rule.enabled || rule.is_header() || rule.program.trim().starts_with("::") {
+                continue;
+            }
+            let matched = if rule.is_context_item() {
+                !is_dir || rule.extensions.contains("\\")
+            } else if let Some(ext) = first_ext.as_deref() {
+                !is_dir && rule.matches_ext(ext)
+            } else {
+                is_dir && rule.extensions.contains('\\')
+            };
+            if !matched {
+                continue;
+            }
+            let label = if rule.is_context_item() {
+                let s = rule.extensions.trim_start_matches('|').trim();
+                if let Some(q1) = s.find('"') {
+                    if let Some(q2) = s[q1 + 1..].find('"') {
+                        s[q1 + 1..q1 + 1 + q2].replace("'*'", "").trim().to_string()
+                    } else {
+                        s.to_string()
+                    }
+                } else {
+                    s.to_string()
+                }
+            } else {
+                std::path::Path::new(rule.program.trim())
+                    .file_stem()
+                    .map(|n| format!("{} (Assoc)", n.to_string_lossy()))
+                    .unwrap_or_else(|| rule.program.clone())
+            };
+            let raw_prog = PathBuf::from(rule.program.trim());
+            let prog = if raw_prog.is_absolute() {
+                raw_prog
+            } else if let Some(base) = base_dir.as_deref() {
+                base.join(raw_prog)
+            } else {
+                raw_prog
+            };
+            let targets = items.clone();
+            custom_rows.push(Item::action(label, icon(L::Link), move |_, _| {
+                let prog = prog.clone();
+                let targets = targets.clone();
+                std::thread::spawn(move || {
+                    let mut cmd = std::process::Command::new(prog);
+                    for t in targets {
+                        cmd.arg(t);
+                    }
+                    let _ = cmd.spawn();
+                });
+            }));
+        }
+        if !custom_rows.is_empty() {
+            if !rows.is_empty() {
+                rows.push(Item::Separator);
+            }
+            rows.extend(custom_rows);
+        }
+    }
+    rows.extend(own.into_iter().map(|(program, picture)| {
+        let picture = picture.as_ref().and_then(crate::image_cache::to_render_image).map(MenuIcon::Image).unwrap_or_else(|| icon(L::AppWindow));
+        let label = rf_core::openrules::program_label(&program);
+        Item::action(label, picture, act(me, move |v, window, cx| v.open_selection_in(program.clone(), window, cx)))
+    }));
     match &ext {
         Some(ext) => {
             if !apps.is_empty() && !rows.is_empty() {

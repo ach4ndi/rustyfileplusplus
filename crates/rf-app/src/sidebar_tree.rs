@@ -975,6 +975,12 @@ impl SidebarTree {
             .then(|| info.path.to_str().and_then(|s| s.chars().next()).filter(|c| c.is_ascii_alphabetic()))
             .flatten();
         let eject_hover = p.pressed;
+        // Used-space fraction for drive root rows (red bar when >= 90% full).
+        let drive_used: Option<f32> = root.filter(|k| !matches!(k, RootKind::Profile)).and_then(|_| {
+            let places = self.places.read(cx);
+            let d = places.drives.iter().find(|d| d.root == info.path)?;
+            (d.total > 0).then(|| (d.total.saturating_sub(d.free) as f32 / d.total as f32).clamp(0.0, 1.0))
+        });
         let row_h = self.row_h;
         h_flex()
             .id(("tree-row", id as usize))
@@ -1042,14 +1048,30 @@ impl SidebarTree {
                     .when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))),
             )
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .when(hidden, |d| d.opacity(0.7))
-                    .child(crate::rtl::display_text(&info.label)),
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .when(hidden, |d| d.opacity(0.7))
+                            .child(crate::rtl::display_text(&info.label)),
+                    )
+                    .when_some(drive_used, |d, used| {
+                        let bar_col = if used >= 0.90 { rgb(0xd64e48).into() } else { p.accent };
+                        d.child(
+                            div()
+                                .w_full()
+                                .h(px(3.))
+                                .rounded_full()
+                                .bg(p.pressed)
+                                .overflow_hidden()
+                                .child(div().h_full().w(relative(used)).rounded_full().bg(bar_col)),
+                        )
+                    }),
             )
             .when_some(eject_letter, |d, letter| {
                 d.child(

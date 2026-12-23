@@ -30,9 +30,26 @@ const HEAD_H: f32 = 17.;
 /// A folder rectangle shows its children when it is at least this big.
 const NEST_MIN: (f32, f32) = (70., 46.);
 
-/// Tab and breadcrumb title: "Disk kullanımı — Windows".
+thread_local! {
+    static NEXT_TAB: std::cell::Cell<Option<Tab>> = const { std::cell::Cell::new(None) };
+}
+
+/// Request that the next `DiskUsageView::new` opens directly on `tab`.
+pub fn set_next_tab(tab: Tab) {
+    NEXT_TAB.with(|c| c.set(Some(tab)));
+}
+
+/// No-op kept for callers; each standalone tool now has its own `Location::Tool(ToolKind, PathBuf)`.
+pub fn set_tab_label(_root: &std::path::Path, _tab: Tab) {}
+
+/// Tab and breadcrumb title for Disk Usage tabs.
 pub fn title(root: &std::path::Path) -> String {
     format!("{} — {}", t!("Disk kullanımı"), rf_core::history::display_name(root))
+}
+
+/// Tab icon for Disk Usage tabs.
+pub fn tab_icon(_root: &std::path::Path) -> L {
+    L::ChartPie
 }
 
 pub enum DiskEvent {
@@ -41,13 +58,15 @@ pub enum DiskEvent {
     /// Open this folder in a new tab, and leave this tab on the analysis (issue 35: "investigating a large subfolder ruins your
     /// current analysis progress because you lose the broader disk usage view and have to trigger a rescan all over again").
     OpenInNewTab(PathBuf),
+    /// Open a dedicated tool tab (e.g. Duplicates, Permissions Reporter) in a new tab.
+    OpenTool(rf_core::ToolKind, PathBuf),
     /// Delete this item, asked about as in a folder (issue 2985).
     Delete(PathBuf),
 }
 
 impl EventEmitter<DiskEvent> for DiskUsageView {}
 
-/// The page's tabs: Details, Bar Graph, Pie Graph, Folder Map, Report, Save Space, plus standalone views opened from the toolbar.
+/// The page's tabs: Details, Bar Graph, Pie Graph, Folder Map, Report, Save Space, and Duplicates.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Usage,
@@ -57,21 +76,11 @@ pub enum Tab {
     Report,
     SaveSpace,
     Duplicates,
-    Health,
-    EmptyFolders,
-    Compare,
 }
 
-thread_local! {
-    static NEXT_TAB: std::cell::Cell<Option<Tab>> = const { std::cell::Cell::new(None) };
-}
+// `NEXT_TAB` and `set_next_tab` are defined alongside `TAB_TITLES` above.
 
-/// Request that the next `DiskUsageView::new` opens directly on `tab` (standalone mode for Health, Empty, Compare, Duplicates).
-pub fn set_next_tab(tab: Tab) {
-    NEXT_TAB.with(|c| c.set(Some(tab)));
-}
-
-use crate::folderanalyze::reporter::{BuiltReport, ReportKind};
+use crate::folderanalyze::reporter::{BuiltReport, ReportKind, ReportSortCol};
 
 /// One drawn rectangle of the treemap.
 struct Cell {
@@ -82,6 +91,34 @@ struct Cell {
     nested: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum UsageViewMode {
+    #[default]
+    Both,
+    List,
+    Map,
+    Tree,
+}
+
+impl UsageViewMode {
+    const ALL: [Self; 4] = [Self::Both, Self::List, Self::Map, Self::Tree];
+    fn label(self) -> &'static str {
+        match self {
+            Self::Both => "Both",
+            Self::List => "List",
+            Self::Map => "Map",
+            Self::Tree => "Tree",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum PieStyle {
+    #[default]
+    Sunburst,
+    ClassicPie,
+}
+
 pub struct DiskUsageView {
     root: PathBuf,
     scan: Option<DiskScan>,
@@ -90,18 +127,31 @@ pub struct DiskUsageView {
     /// (shared: the Duplicates tab's search reads it on its own thread)
     tree: Option<Arc<DiskTree>>,
     tab: Tab,
+    usage_view: UsageViewMode,
+    tree_expanded: std::collections::HashSet<u32>,
+    sunburst_depth: usize,
+    pie_style: PieStyle,
+    sunburst_hover: Option<u32>,
+    sunburst_anim_start: Option<std::time::Instant>,
+    sunburst_geom: std::rc::Rc<std::cell::Cell<(f32, f32, f32, f32)>>,
+    basket: Vec<u32>,
+    basket_status: Option<String>,
+    list_scroll: ScrollHandle,
+    tree_scroll: ScrollHandle,
+    bars_scroll: ScrollHandle,
+    save_scroll: ScrollHandle,
+    legend_scroll: ScrollHandle,
     dupes: Option<Entity<crate::disk_dupes::DupesView>>,
     _dupes_sub: Option<Subscription>,
     cur: u32,
     metric: Metric,
     safety_filter: Option<Safety>,
     report_kind: ReportKind,
+    report_sort_col: ReportSortCol,
+    report_sort_desc: bool,
     report_cache: Option<((u32, ReportKind, Metric), BuiltReport)>,
     report_export_status: Option<String>,
     classifier: Arc<Classifier>,
-    health_reports: Vec<rf_win::folderanalyze::health::DriveHealthReport>,
-    empty_state: crate::folderanalyze::empty_dirs_view::EmptyDirsState,
-    compare_state: crate::compare::CompareState,
     /// Children of `cur`, biggest first.
     kids: Vec<u32>,
     selected: Option<u32>,
@@ -126,29 +176,50 @@ impl DiskUsageView {
                 .map(Classifier::load_from_dir)
                 .unwrap_or_else(Classifier::load_default),
         );
-        let empty_state = crate::folderanalyze::empty_dirs_view::EmptyDirsState::new(cfg_dir);
-        let compare_state = crate::compare::CompareState::new(root.clone(), root.clone());
+        let cfg = crate::folderanalyze::settings_page::load_disk_usage_config();
+        let start_usage_view = match cfg.default_usage_view {
+            rf_core::folderanalyze::disk_usage_config::DefaultUsageView::Both => UsageViewMode::Both,
+            rf_core::folderanalyze::disk_usage_config::DefaultUsageView::List => UsageViewMode::List,
+            rf_core::folderanalyze::disk_usage_config::DefaultUsageView::Map => UsageViewMode::Map,
+            rf_core::folderanalyze::disk_usage_config::DefaultUsageView::Tree => UsageViewMode::Tree,
+        };
+        let start_pie_style = match cfg.default_pie_style {
+            rf_core::folderanalyze::disk_usage_config::DefaultPieStyle::Sunburst => PieStyle::Sunburst,
+            rf_core::folderanalyze::disk_usage_config::DefaultPieStyle::ClassicPie => PieStyle::ClassicPie,
+        };
+        let start_metric = if cfg.default_on_disk { Metric::OnDisk } else { Metric::Logical };
         let start_tab = NEXT_TAB.with(|c| c.take()).unwrap_or(Tab::Usage);
-        // Duplicates needs the DiskTree built first so it runs its hash scan; Health/Empty/Compare skip it.
-        let standalone = matches!(start_tab, Tab::Health | Tab::EmptyFolders | Tab::Compare);
         let mut this = Self {
-            scan: (!standalone).then(|| DiskScan::start_with(root.clone(), crate::admin_helper::fast_tree)),
+            scan: Some(DiskScan::start_with(root.clone(), crate::admin_helper::fast_tree)),
             root,
             progress: (0, 0),
             tree: None,
             tab: start_tab,
+            usage_view: start_usage_view,
+            tree_expanded: std::collections::HashSet::new(),
+            sunburst_depth: cfg.sunburst_depth,
+            pie_style: start_pie_style,
+            sunburst_hover: None,
+            sunburst_anim_start: None,
+            sunburst_geom: std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0, 0.0, 0.0))),
+            basket: Vec::new(),
+            basket_status: None,
+            list_scroll: ScrollHandle::new(),
+            tree_scroll: ScrollHandle::new(),
+            bars_scroll: ScrollHandle::new(),
+            save_scroll: ScrollHandle::new(),
+            legend_scroll: ScrollHandle::new(),
             dupes: None,
             _dupes_sub: None,
             cur: 0,
-            metric: Metric::Logical,
+            metric: start_metric,
             safety_filter: None,
             report_kind: ReportKind::LargestFiles,
+            report_sort_col: ReportSortCol::Size,
+            report_sort_desc: true,
             report_cache: None,
             report_export_status: None,
             classifier,
-            health_reports: Vec::new(),
-            empty_state,
-            compare_state,
             kids: Vec::new(),
             selected: None,
             hover: None,
@@ -234,6 +305,7 @@ impl DiskUsageView {
             self._dupes_sub = Some(cx.subscribe(&view, |_, _, ev: &DiskEvent, cx| match ev {
                 DiskEvent::ShowInFolder(p) => cx.emit(DiskEvent::ShowInFolder(p.clone())),
                 DiskEvent::OpenInNewTab(p) => cx.emit(DiskEvent::OpenInNewTab(p.clone())),
+                DiskEvent::OpenTool(k, p) => cx.emit(DiskEvent::OpenTool(*k, p.clone())),
                 DiskEvent::Delete(p) => cx.emit(DiskEvent::Delete(p.clone())),
             }));
             self.dupes = Some(view);
@@ -471,68 +543,6 @@ fn count(n: u64) -> String {
 impl Render for DiskUsageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
-        // Standalone tabs (Health, Empty Folders, Compare) render immediately without waiting for a disk scan.
-        if self.tab == Tab::Health {
-            if self.health_reports.is_empty() {
-                let mut letters = Vec::new();
-                for ch in b'A'..=b'Z' {
-                    let letter = format!("{}:", ch as char);
-                    if std::path::Path::new(&format!("{letter}\\")).exists() {
-                        letters.push(letter);
-                    }
-                }
-                self.health_reports = letters.iter().map(|l| rf_win::folderanalyze::health::query_drive(l)).collect();
-            }
-            return crate::folderanalyze::health_view::render_health(&self.health_reports, &p);
-        }
-        if self.tab == Tab::EmptyFolders {
-            let root_for_scan = self.root.clone();
-            return crate::folderanalyze::empty_dirs_view::render_empty_dirs(
-                &self.empty_state,
-                &self.root,
-                &p,
-                cx,
-                |v: &mut Self, st, cx| { v.empty_state.sub_tab = st; cx.notify(); },
-                move |v: &mut Self, cx| { v.empty_state.run_scan_sync(root_for_scan.clone()); cx.notify(); },
-                |v: &mut Self, cx| { v.empty_state.delete_found(); cx.notify(); },
-                |v: &mut Self, key, cx| {
-                    let s = &mut v.empty_state.settings;
-                    match key {
-                        "delete_mode" => {
-                            s.delete_mode = match s.delete_mode {
-                                rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::RecycleBin => rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::Permanent,
-                                rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::Permanent => rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::Simulate,
-                                rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::Simulate => rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::RecycleBin,
-                            };
-                        }
-                        "zero_kb" => s.zero_kb_counts_as_empty = !s.zero_kb_counts_as_empty,
-                        "clipboard" => s.detect_clipboard_paths = !s.detect_clipboard_paths,
-                        "hidden" => s.ignore_hidden_folders = !s.ignore_hidden_folders,
-                        "system" => s.skip_system_dirs = !s.skip_system_dirs,
-                        "ignore_err" => s.ignore_delete_errors = !s.ignore_delete_errors,
-                        "hide_err" => s.hide_scan_errors = !s.hide_scan_errors,
-                        _ => {}
-                    }
-                    v.empty_state.save_settings();
-                    cx.notify();
-                },
-                |v: &mut Self, cx| {
-                    v.empty_state.settings = rf_core::folderanalyze::empty_dirs::EmptyDirSettings::default();
-                    v.empty_state.save_settings();
-                    cx.notify();
-                },
-            );
-        }
-        if self.tab == Tab::Compare {
-            return crate::compare::render_compare(
-                &self.compare_state,
-                &p,
-                cx,
-                |v: &mut Self, f, cx| { v.compare_state.filter = f; cx.notify(); },
-                |v: &mut Self, cx| { v.compare_state.swap(); cx.notify(); },
-                |v: &mut Self, cx| { v.compare_state.refresh(); cx.notify(); },
-            );
-        }
         let Some(t) = self.tree.as_ref() else {
             return self.render_scanning(&p).into_any_element();
         };
@@ -630,7 +640,7 @@ impl Render for DiskUsageView {
             format::size(t.weight(cur, metric)),
             format!("{} {}", count(t.files(cur) as u64), t!("dosya"))
         );
-        let header = h_flex()
+        let top_row = h_flex()
             .flex_shrink_0()
             .overflow_hidden()
             .px_3()
@@ -640,19 +650,129 @@ impl Render for DiskUsageView {
             .border_b_1()
             .border_color(p.divider)
             .child(tabs)
-            .child(up_btn)
-            .child(div().flex_1().min_w_0().child(path_row))
+            .child(div().flex_1())
             .child(div().text_xs().text_color(p.text_secondary).whitespace_nowrap().child(summary))
-            .when(tab == Tab::Usage, |d| d.child(
-                h_flex()
-                    .gap_0p5()
-                    .p_0p5()
-                    .rounded(theme::RADIUS_SM)
-                    .bg(p.pressed)
-                    .child(seg("m-logical", t!("Boyut"), Metric::Logical))
-                    .child(seg("m-disk", t!("Diskteki boyut"), Metric::OnDisk)),
-            ));
-        // the Duplicates tab: the same header (its path is the folder searched), the tab's own view below
+            .when(tab == Tab::Usage, |d| {
+                let mut vm_seg = h_flex().gap_0p5().p_0p5().rounded(theme::RADIUS_SM).bg(p.pressed);
+                for (i, vm) in UsageViewMode::ALL.into_iter().enumerate() {
+                    let on = self.usage_view == vm;
+                    vm_seg = vm_seg.child(
+                        div()
+                            .id(("du-vm", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .text_xs()
+                            .cursor_pointer()
+                            .when(on, |d| d.bg(p.selection).text_color(p.text).font_weight(FontWeight::MEDIUM))
+                            .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.usage_view = vm;
+                                cx.notify();
+                            }))
+                            .child(vm.label()),
+                    );
+                }
+                d.child(vm_seg).child(
+                    h_flex()
+                        .gap_0p5()
+                        .p_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .bg(p.pressed)
+                        .child(seg("m-logical", t!("Boyut"), Metric::Logical))
+                        .child(seg("m-disk", t!("Diskteki boyut"), Metric::OnDisk)),
+                )
+            });
+        let nav_row = h_flex()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .px_3()
+            .py_1()
+            .gap_2()
+            .items_center()
+            .border_b_1()
+            .border_color(p.divider)
+            .child(up_btn)
+            .child(div().flex_1().min_w_0().child(path_row));
+        let header = v_flex().flex_shrink_0().w_full().child(top_row).child(nav_row);
+        let du_cfg = crate::folderanalyze::settings_page::load_disk_usage_config();
+        // Compact export bar shown on Details, Bar Graph, Pie Graph, and Folder Map.
+        let export_bar = |id_prefix: &'static str, status: Option<&str>, cx: &mut Context<Self>| {
+            use rf_core::folderanalyze::report_export::ExportFormat;
+            let mut row = h_flex()
+                .flex_shrink_0()
+                .px_3()
+                .py_1()
+                .gap_1p5()
+                .items_center()
+                .border_b_1()
+                .border_color(p.divider)
+                .bg(p.pressed)
+                .child(div().text_xs().text_color(p.text_secondary).child("Export:"));
+            for (i, fmt) in ExportFormat::ALL.into_iter().enumerate() {
+                let lbl = fmt.label();
+                row = row.child(
+                    div()
+                        .id((id_prefix, i))
+                        .px_2()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(p.divider)
+                        .bg(p.content_bg)
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.hover))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            let cfg = crate::folderanalyze::settings_page::load_disk_usage_config();
+                            if cfg.ask_report_save_path {
+                                let rx = cx.prompt_for_paths(PathPromptOptions {
+                                    files: false,
+                                    directories: true,
+                                    multiple: false,
+                                    prompt: Some("Choose folder to save report".into()),
+                                });
+                                cx.spawn(async move |this, cx| {
+                                    if let Ok(Ok(Some(paths))) = rx.await {
+                                        if let Some(dir) = paths.into_iter().next() {
+                                            let _ = this.update(cx, |v, cx| {
+                                                if let Some(tree) = v.tree.clone() {
+                                                    let rpath = tree.path(v.cur);
+                                                    let mut rep = crate::folderanalyze::reporter::build_report(&tree, v.cur, v.metric, v.report_kind, &v.classifier);
+                                                    crate::folderanalyze::reporter::sort_report(&mut rep, v.report_sort_col, v.report_sort_desc);
+                                                    match crate::folderanalyze::report_exporter::export_report_to_dir(&rep, v.report_kind, &rpath, fmt, &dir) {
+                                                        Ok(out_path) => v.report_export_status = Some(format!("Saved to: {}", out_path.display())),
+                                                        Err(e) => v.report_export_status = Some(format!("Export failed: {e}")),
+                                                    }
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }
+                                    }
+                                })
+                                .detach();
+                            } else if let Some(tree) = v.tree.clone() {
+                                let rpath = tree.path(v.cur);
+                                let mut rep = crate::folderanalyze::reporter::build_report(&tree, v.cur, v.metric, v.report_kind, &v.classifier);
+                                crate::folderanalyze::reporter::sort_report(&mut rep, v.report_sort_col, v.report_sort_desc);
+                                match crate::folderanalyze::report_exporter::export_report(&rep, v.report_kind, &rpath, fmt) {
+                                    Ok(out_path) => v.report_export_status = Some(format!("Saved to: {}", out_path.display())),
+                                    Err(e) => v.report_export_status = Some(format!("Export failed: {e}")),
+                                }
+                                cx.notify();
+                            }
+                        }))
+                        .child(lbl),
+                );
+            }
+            if let Some(msg) = status {
+                row = row.child(div().ml_2().flex_1().min_w_0().text_xs().text_color(p.accent).overflow_hidden().text_ellipsis().whitespace_nowrap().child(msg.to_string()));
+            }
+            row
+        };
+
+        // Standalone Duplicates view: no Disk Usage tab bar above it.
         if tab == Tab::Duplicates
             && let Some(d) = self.dupes.clone()
         {
@@ -660,165 +780,588 @@ impl Render for DiskUsageView {
                 .size_full()
                 .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|v, _: &MouseDownEvent, _, cx| if v.can_back() { v.back(cx); cx.stop_propagation(); }))
                 .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|v, _: &MouseDownEvent, _, cx| if v.can_forward() { v.forward(cx); cx.stop_propagation(); }))
-                .child(header)
                 .child(div().flex_1().min_h_0().child(d))
                 .into_any_element();
         }
 
-        // ---- Drive Health tab (NVMe SMART, zero-access handle, no admin)
-        if tab == Tab::Health {
-            if self.health_reports.is_empty() {
-                let mut letters: Vec<String> = Vec::new();
-                for ch in b'A'..=b'Z' {
-                    let letter = format!("{}:", ch as char);
-                    if std::path::Path::new(&format!("{letter}\\")).exists() {
-                        letters.push(letter);
-                    }
-                }
-                self.health_reports = letters.iter().map(|l| rf_win::folderanalyze::health::query_drive(l)).collect();
-            }
-            return v_flex()
-                .size_full()
-                .child(header)
-                .child(crate::folderanalyze::health_view::render_health(&self.health_reports, &p))
-                .into_any_element();
-        }
-
-        // ---- Empty Folders tab (RED-style scanner + portable config/empty_dirs.json)
-        if tab == Tab::EmptyFolders {
-            let root_for_scan = self.root.clone();
-            let view = crate::folderanalyze::empty_dirs_view::render_empty_dirs(
-                &self.empty_state,
-                &self.root,
-                &p,
-                cx,
-                |v: &mut Self, st, cx| {
-                    v.empty_state.sub_tab = st;
-                    cx.notify();
-                },
-                move |v: &mut Self, cx| {
-                    v.empty_state.run_scan_sync(root_for_scan.clone());
-                    cx.notify();
-                },
-                |v: &mut Self, cx| {
-                    v.empty_state.delete_found();
-                    cx.notify();
-                },
-                |v: &mut Self, key, cx| {
-                    let s = &mut v.empty_state.settings;
-                    match key {
-                        "delete_mode" => {
-                            s.delete_mode = match s.delete_mode {
-                                rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::RecycleBin => rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::Permanent,
-                                rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::Permanent => rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::Simulate,
-                                rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::Simulate => rf_core::folderanalyze::empty_dirs::EmptyDeleteMode::RecycleBin,
-                            };
-                        }
-                        "zero_kb" => s.zero_kb_counts_as_empty = !s.zero_kb_counts_as_empty,
-                        "clipboard" => s.detect_clipboard_paths = !s.detect_clipboard_paths,
-                        "hidden" => s.ignore_hidden_folders = !s.ignore_hidden_folders,
-                        "system" => s.skip_system_dirs = !s.skip_system_dirs,
-                        "ignore_err" => s.ignore_delete_errors = !s.ignore_delete_errors,
-                        "hide_err" => s.hide_scan_errors = !s.hide_scan_errors,
-                        _ => {}
-                    }
-                    v.empty_state.save_settings();
-                    cx.notify();
-                },
-                |v: &mut Self, cx| {
-                    v.empty_state.settings = rf_core::folderanalyze::empty_dirs::EmptyDirSettings::default();
-                    v.empty_state.save_settings();
-                    cx.notify();
-                },
-            );
-            return v_flex().size_full().child(header).child(view).into_any_element();
-        }
-
-        // ---- Beyond Compare-style Compare tab
-        if tab == Tab::Compare {
-            let view = crate::compare::render_compare(
-                &self.compare_state,
-                &p,
-                cx,
-                |v: &mut Self, f, cx| {
-                    v.compare_state.filter = f;
-                    cx.notify();
-                },
-                |v: &mut Self, cx| {
-                    v.compare_state.swap();
-                    cx.notify();
-                },
-                |v: &mut Self, cx| {
-                    v.compare_state.refresh();
-                    cx.notify();
-                },
-            );
-            return v_flex().size_full().child(header).child(view).into_any_element();
-        }
-
-        // ---- Pie Graph / Category Breakdown tab (FolderSizes + DiskRoot)
+        // ---- Pie Graph / Sunburst tab (Sunburst default + Classic Pie alternative)
         if tab == Tab::PieGraph {
-            let classifier = self.classifier.clone();
-            let mut cat_totals: std::collections::BTreeMap<String, (u64, u64)> = std::collections::BTreeMap::new();
-            for &id in &self.kids {
-                let cls = classifier.classify(&t.path(id), t.is_dir(id));
-                let entry = cat_totals.entry(cls.category).or_insert((0, 0));
-                entry.0 = entry.0.saturating_add(t.weight(id, metric));
-                entry.1 = entry.1.saturating_add(t.files(id) as u64);
-            }
-            let mut rows: Vec<(String, u64, u64)> = cat_totals.into_iter().map(|(k, (b, f))| (k, b, f)).collect();
-            rows.sort_by(|a, b| b.1.cmp(&a.1));
-            let cat_color = |name: &str| -> Rgba {
-                match name {
-                    "Apps & Games" => rgb(0x4c90e2),
-                    "Media" => rgb(0xb06cdb),
-                    "Documents" => rgb(0x48b59f),
-                    "Dev stuff" => rgb(0xeba236),
-                    "AI & data" => rgb(0xe6608a),
-                    "System" => rgb(0x7a889c),
-                    "Temp & caches" => rgb(0x52ba62),
-                    "Downloads" => rgb(0x44aed6),
-                    "Cloud-synced" => rgb(0x708ee8),
-                    _ => rgb(0x8e8e94),
+            let accent = p.accent;
+            let dark = p.dark;
+            let style_bar = h_flex()
+                .flex_shrink_0()
+                .px_3()
+                .py_1()
+                .gap_1p5()
+                .items_center()
+                .border_b_1()
+                .border_color(p.divider)
+                .child(div().text_xs().text_color(p.text_secondary).child("Chart:"))
+                .child(
+                    div()
+                        .id("du-pie-sunburst")
+                        .px_2p5()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(if self.pie_style == PieStyle::Sunburst { p.accent } else { p.divider })
+                        .bg(if self.pie_style == PieStyle::Sunburst { p.selection } else { p.pressed })
+                        .text_xs()
+                        .text_color(if self.pie_style == PieStyle::Sunburst { p.text } else { p.text_secondary })
+                        .cursor_pointer()
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.pie_style = PieStyle::Sunburst;
+                            v.sunburst_anim_start = Some(std::time::Instant::now());
+                            cx.notify();
+                        }))
+                        .child("Sunburst"),
+                )
+                .child(
+                    div()
+                        .id("du-pie-classic")
+                        .px_2p5()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(if self.pie_style == PieStyle::ClassicPie { p.accent } else { p.divider })
+                        .bg(if self.pie_style == PieStyle::ClassicPie { p.selection } else { p.pressed })
+                        .text_xs()
+                        .text_color(if self.pie_style == PieStyle::ClassicPie { p.text } else { p.text_secondary })
+                        .cursor_pointer()
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.pie_style = PieStyle::ClassicPie;
+                            v.sunburst_anim_start = Some(std::time::Instant::now());
+                            cx.notify();
+                        }))
+                        .child("Pie"),
+                );
+
+            let chart_anim_t = if du_cfg.sunburst_animate {
+                match self.sunburst_anim_start {
+                    Some(st) => {
+                        let e = st.elapsed().as_secs_f32() / 0.24;
+                        if e < 1.0 {
+                            window.request_animation_frame();
+                            crate::disk_sunburst::ease_out_cubic(e)
+                        } else {
+                            1.0
+                        }
+                    }
+                    None => 1.0,
                 }
+            } else {
+                1.0
             };
-            // Stacked proportion bar
-            let mut stacked = h_flex().w_full().h(px(28.)).rounded(theme::RADIUS_SM).overflow_hidden().bg(p.pressed);
-            for (name, bytes, _) in &rows {
-                let share = (*bytes as f32 / total as f32).clamp(0.0, 1.0);
-                if share > 0.005 {
-                    stacked = stacked.child(div().h_full().w(relative(share)).bg(cat_color(name)));
+
+            if self.pie_style == PieStyle::ClassicPie {
+                let border_col: Hsla = p.text_secondary;
+                let hue_offsets = [0.0_f32, 0.08, 0.56, 0.72, 0.34, 0.16, 0.86, 0.44, 0.62, 0.24, 0.92, 0.38];
+                let slice_color = |idx: usize| -> Hsla {
+                    let h = (accent.h + hue_offsets[idx % hue_offsets.len()]).rem_euclid(1.0);
+                    let s = if dark { 0.56 } else { 0.62 };
+                    let l = if dark { 0.48 } else { 0.54 };
+                    hsla(h, s, l, 0.95)
+                };
+                let mut classic_slices: Vec<(String, u64, Hsla)> = Vec::new();
+                let mut sum_top = 0u64;
+                for (i, &id) in self.kids.iter().take(du_cfg.pie_max_slices).enumerate() {
+                    let w = t.weight(id, metric);
+                    if w == 0 {
+                        continue;
+                    }
+                    sum_top = sum_top.saturating_add(w);
+                    classic_slices.push((t.name(id).to_string(), w, slice_color(i)));
                 }
+                if total > sum_top {
+                    classic_slices.push(("Other".to_string(), total - sum_top, hsla(0.0, 0.0, if dark { 0.40 } else { 0.68 }, 0.90)));
+                }
+                if classic_slices.is_empty() {
+                    classic_slices.push((t.name(cur).to_string(), 1, slice_color(0)));
+                }
+                let slice_total: u64 = classic_slices.iter().map(|s| s.1).sum::<u64>().max(1);
+                let mut paint_classic: Vec<(f32, f32, Hsla)> = Vec::with_capacity(classic_slices.len());
+                let mut angle = -std::f32::consts::FRAC_PI_2;
+                for (_, w, col) in &classic_slices {
+                    let sweep = (*w as f64 / slice_total as f64) as f32 * std::f32::consts::TAU * chart_anim_t;
+                    paint_classic.push((angle, sweep, *col));
+                    angle += sweep;
+                }
+                let pie_canvas = canvas(
+                    move |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let cx_p = f32::from(bounds.origin.x + bounds.size.width * 0.5);
+                        let cy_p = f32::from(bounds.origin.y + bounds.size.height * 0.5);
+                        let r = f32::from(bounds.size.width.min(bounds.size.height)) * 0.46 * (0.85 + 0.15 * chart_anim_t);
+                        if r < 10.0 {
+                            return;
+                        }
+                        for &(start, sweep, col) in &paint_classic {
+                            if sweep < 0.002 {
+                                continue;
+                            }
+                            let steps = ((sweep / 0.05).ceil() as usize).max(4);
+                            let mut fb = PathBuilder::fill();
+                            fb.move_to(point(px(cx_p), px(cy_p)));
+                            for s in 0..=steps {
+                                let a = start + sweep * (s as f32 / steps as f32);
+                                fb.line_to(point(px(cx_p + r * a.cos()), px(cy_p + r * a.sin())));
+                            }
+                            fb.close();
+                            if let Ok(path) = fb.build() {
+                                window.paint_path(path, col);
+                            }
+                            let mut sb = PathBuilder::stroke(px(1.0));
+                            sb.move_to(point(px(cx_p), px(cy_p)));
+                            sb.line_to(point(px(cx_p + r * start.cos()), px(cy_p + r * start.sin())));
+                            if let Ok(line) = sb.build() {
+                                window.paint_path(line, border_col);
+                            }
+                        }
+                    },
+                )
+                .size_full();
+                let mut legend_c = v_flex().id("du-classic-legend").size_full().overflow_y_scroll().track_scroll(&self.legend_scroll).p_3().gap_1p5().border_l_1().border_color(p.divider);
+                legend_c = legend_c.child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(format!("Breakdown — {}", format::size(total))));
+                for (i, (name, bytes, col)) in classic_slices.into_iter().enumerate() {
+                    let share = bytes as f32 / slice_total as f32 * 100.;
+                    legend_c = legend_c.child(
+                        h_flex()
+                            .id(("du-cpie-row", i))
+                            .h(px(24.))
+                            .px_1p5()
+                            .gap_2()
+                            .items_center()
+                            .flex_shrink_0()
+                            .rounded(theme::RADIUS_SM)
+                            .hover(|s| s.bg(p.hover))
+                            .child(div().size(px(12.)).rounded(px(2.)).bg(col).flex_shrink_0())
+                            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_xs().text_color(p.text).child(name))
+                            .child(div().flex_shrink_0().text_xs().text_color(p.text_secondary).child(format::size(bytes)))
+                            .child(div().w(px(44.)).flex_shrink_0().text_right().text_xs().text_color(p.text_tertiary).child(crate::i18n::pct(share))),
+                    );
+                }
+                let exp_c = export_bar("du-exp-cpie", self.report_export_status.as_deref(), cx);
+                return v_flex()
+                    .size_full()
+                    .overflow_hidden()
+                    .child(header)
+                    .child(exp_c)
+                    .child(style_bar)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(div().flex_1().min_w_0().h_full().p_4().child(pie_canvas))
+                            .child(
+                                div()
+                                    .relative()
+                                    .w(px(280.))
+                                    .flex_shrink_0()
+                                    .h_full()
+                                    .child(legend_c)
+                                    .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.legend_scroll).id("du-cpie-scroll").mode(gpui_kit::component::scroll::ScrollbarMode::Always)),
+                            ),
+                    )
+                    .into_any_element();
             }
-            let mut body = v_flex().id("du-pie").flex_1().min_h_0().overflow_y_scroll().p_4().gap_3();
-            body = body.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(format!("Category Share — {}", format::size(total))));
-            body = body.child(stacked);
-            for (i, (name, bytes, files)) in rows.into_iter().enumerate() {
-                let share = bytes as f32 / total as f32 * 100.;
-                body = body.child(
+
+            let max_depth = self.sunburst_depth.clamp(2, 6);
+            let slices = crate::disk_sunburst::build_sunburst(t, cur, metric, max_depth, accent.h, dark);
+            let bg_sep: Hsla = p.window_bg;
+            let hub_bg: Hsla = p.card_bg;
+            let hover_id = self.sunburst_hover;
+
+            let anim_t = if du_cfg.sunburst_animate {
+                match self.sunburst_anim_start {
+                    Some(st) => {
+                        let e = st.elapsed().as_secs_f32() / 0.22;
+                        if e < 1.0 {
+                            window.request_animation_frame();
+                            crate::disk_sunburst::ease_out_cubic(e)
+                        } else {
+                            1.0
+                        }
+                    }
+                    None => 1.0,
+                }
+            } else {
+                1.0
+            };
+
+            let paint_slices = slices.clone();
+            let geom_write = self.sunburst_geom.clone();
+            let sunburst_canvas = canvas(
+                move |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let cx_p = f32::from(bounds.origin.x + bounds.size.width * 0.5);
+                    let cy_p = f32::from(bounds.origin.y + bounds.size.height * 0.5);
+                    let max_r = f32::from(bounds.size.width.min(bounds.size.height)) * 0.46 * (0.86 + 0.14 * anim_t);
+                    if max_r < 24.0 {
+                        return;
+                    }
+                    let inner_r = max_r * 0.28;
+                    let ring_w = (max_r - inner_r) / max_depth as f32;
+                    geom_write.set((cx_p, cy_p, inner_r, ring_w));
+
+                    // Paint annular wedges outer-to-inner with thin crisp separators
+                    for s in &paint_slices {
+                        let r0 = inner_r + (s.depth - 1) as f32 * ring_w;
+                        let r1 = r0 + ring_w - 1.5;
+                        if r1 <= r0 {
+                            continue;
+                        }
+                        let is_hov = hover_id == Some(s.id);
+                        let mut col = s.color;
+                        if hover_id.is_some() && !is_hov {
+                            col.a *= 0.62;
+                        } else if is_hov {
+                            col.l = (col.l + 0.08).min(0.92);
+                        }
+                        let steps = ((s.sweep / 0.05).ceil() as usize).max(4);
+                        let mut fb = PathBuilder::fill();
+                        for st in 0..=steps {
+                            let a = s.start + s.sweep * (st as f32 / steps as f32);
+                            let pt = point(px(cx_p + r1 * a.cos()), px(cy_p + r1 * a.sin()));
+                            if st == 0 {
+                                fb.move_to(pt);
+                            } else {
+                                fb.line_to(pt);
+                            }
+                        }
+                        for st in (0..=steps).rev() {
+                            let a = s.start + s.sweep * (st as f32 / steps as f32);
+                            fb.line_to(point(px(cx_p + r0 * a.cos()), px(cy_p + r0 * a.sin())));
+                        }
+                        fb.close();
+                        if let Ok(path) = fb.build() {
+                            window.paint_path(path, col);
+                        }
+                        let mut sb = PathBuilder::stroke(px(if is_hov { 2.0 } else { 1.0 }));
+                        sb.move_to(point(px(cx_p + r0 * s.start.cos()), px(cy_p + r0 * s.start.sin())));
+                        sb.line_to(point(px(cx_p + r1 * s.start.cos()), px(cy_p + r1 * s.start.sin())));
+                        if let Ok(line) = sb.build() {
+                            window.paint_path(line, bg_sep);
+                        }
+                    }
+
+                    // Center hub circle
+                    let mut hb = PathBuilder::fill();
+                    let hsteps = 48usize;
+                    for st in 0..=hsteps {
+                        let a = std::f32::consts::TAU * (st as f32 / hsteps as f32);
+                        let pt = point(px(cx_p + (inner_r - 2.0) * a.cos()), px(cy_p + (inner_r - 2.0) * a.sin()));
+                        if st == 0 { hb.move_to(pt); } else { hb.line_to(pt); }
+                    }
+                    hb.close();
+                    if let Ok(hp) = hb.build() {
+                        window.paint_path(hp, hub_bg);
+                    }
+                },
+            )
+            .size_full();
+
+            let focus_id = hover_id.unwrap_or(cur);
+            let focus_size = t.weight(focus_id, metric);
+            let focus_name = t.name(focus_id).to_string();
+            let focus_files = t.files(focus_id) as u64;
+            let focus_path = t.path(focus_id).display().to_string();
+
+            let geom_move = self.sunburst_geom.clone();
+            let slices_move = slices.clone();
+            let geom_click = self.sunburst_geom.clone();
+            let slices_click = slices.clone();
+
+            let chart_area = div()
+                .id("du-sunburst-area")
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .size_full()
+                .on_mouse_move(cx.listener(move |v, ev: &MouseMoveEvent, _, cx| {
+                    let (cx_p, cy_p, inner_r, ring_w) = geom_move.get();
+                    let hit = crate::disk_sunburst::hit_test(
+                        &slices_move,
+                        cx_p,
+                        cy_p,
+                        inner_r,
+                        ring_w,
+                        f32::from(ev.position.x),
+                        f32::from(ev.position.y),
+                    );
+                    let next_hov = match hit {
+                        Some(crate::disk_sunburst::SunburstHit::Slice(idx)) => slices_move.get(idx).map(|s| s.id),
+                        _ => None,
+                    };
+                    if v.sunburst_hover != next_hov {
+                        v.sunburst_hover = next_hov;
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |v, ev: &MouseDownEvent, _, cx| {
+                    let (cx_p, cy_p, inner_r, ring_w) = geom_click.get();
+                    let hit = crate::disk_sunburst::hit_test(
+                        &slices_click,
+                        cx_p,
+                        cy_p,
+                        inner_r,
+                        ring_w,
+                        f32::from(ev.position.x),
+                        f32::from(ev.position.y),
+                    );
+                    match hit {
+                        Some(crate::disk_sunburst::SunburstHit::Center) => {
+                            if let Some(tr) = v.tree.as_ref() {
+                                if let Some(par) = tr.parent(v.cur) {
+                                    v.go(par, cx);
+                                    v.sunburst_anim_start = Some(std::time::Instant::now());
+                                    v.sunburst_hover = None;
+                                    cx.notify();
+                                }
+                            }
+                        }
+                        Some(crate::disk_sunburst::SunburstHit::Slice(idx)) => {
+                            if let Some(sl) = slices_click.get(idx) {
+                                if sl.is_dir {
+                                    v.go(sl.id, cx);
+                                    v.sunburst_anim_start = Some(std::time::Instant::now());
+                                    v.sunburst_hover = None;
+                                    cx.notify();
+                                } else {
+                                    v.selected = Some(sl.id);
+                                    cx.notify();
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }))
+                .child(sunburst_canvas)
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            v_flex()
+                                .items_center()
+                                .gap_0p5()
+                                .max_w(px(140.))
+                                .child(div().text_lg().font_weight(FontWeight::BOLD).text_color(p.text).child(format::size(focus_size)))
+                                .child(div().text_xs().text_color(p.text_secondary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(focus_name.clone())),
+                        ),
+                );
+
+            // Synchronized right-hand card (matching SquirrelDisk screenshot)
+            let depth_bar = h_flex()
+                .gap_1()
+                .items_center()
+                .child(div().text_xs().text_color(p.text_tertiary).child("Rings:"))
+                .children([2usize, 3, 4, 5, 6].into_iter().map(|d_val| {
+                    let on = max_depth == d_val;
+                    div()
+                        .id(("sb-d", d_val))
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .text_xs()
+                        .cursor_pointer()
+                        .bg(if on { p.selection } else { p.pressed })
+                        .text_color(if on { p.text } else { p.text_secondary })
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.sunburst_depth = d_val;
+                            v.sunburst_anim_start = Some(std::time::Instant::now());
+                            cx.notify();
+                        }))
+                        .child(d_val.to_string())
+                }));
+
+            let mut legend = v_flex()
+                .id("du-pie-legend")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&self.legend_scroll)
+                .p_3()
+                .gap_1p5()
+                .border_l_1()
+                .border_color(p.divider)
+                .child(
                     h_flex()
-                        .id(("du-pie-row", i))
+                        .justify_between()
+                        .items_center()
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).overflow_hidden().text_ellipsis().whitespace_nowrap().child(focus_name))
+                        .child(div().text_sm().font_weight(FontWeight::BOLD).text_color(p.text).child(format::size(focus_size))),
+                )
+                .child(div().text_xs().text_color(p.text_tertiary).child(format!("{} files · {} items", count(focus_files), self.kids.len())))
+                .child(depth_bar)
+                .child(div().h(px(1.)).bg(p.divider).my_1());
+
+            let top_slices: Vec<_> = slices.iter().filter(|s| s.depth == 1).collect();
+            for (i, sl) in top_slices.into_iter().enumerate() {
+                let sid = sl.id;
+                let sdir = sl.is_dir;
+                let is_hov = hover_id == Some(sid);
+                let in_basket = self.basket.contains(&sid);
+                legend = legend.child(
+                    h_flex()
+                        .id(("du-sb-row", i))
                         .h(px(26.))
-                        .px_2()
+                        .px_1p5()
                         .gap_2()
                         .items_center()
+                        .flex_shrink_0()
                         .rounded(theme::RADIUS_SM)
+                        .bg(if is_hov { p.selection } else { hsla(0.0, 0.0, 0.0, 0.0) })
                         .hover(|s| s.bg(p.hover))
-                        .child(div().size(px(12.)).rounded(px(2.)).bg(cat_color(&name)).flex_shrink_0())
-                        .child(div().flex_1().text_sm().text_color(p.text).child(name))
-                        .child(div().w(px(80.)).text_right().text_xs().text_color(p.text_tertiary).child(format!("{} files", count(files))))
-                        .child(div().w(px(88.)).text_right().text_sm().text_color(p.text_secondary).child(format::size(bytes)))
-                        .child(div().w(px(54.)).text_right().text_xs().text_color(p.text_tertiary).child(crate::i18n::pct(share))),
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |v, _, window, cx| v.context_menu(sid, window, cx)))
+                        .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, _, cx| v.open_in_new_tab(sid, cx)))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            if sdir {
+                                v.go(sid, cx);
+                                v.sunburst_anim_start = Some(std::time::Instant::now());
+                                v.sunburst_hover = None;
+                            } else {
+                                v.selected = Some(sid);
+                            }
+                            cx.notify();
+                        }))
+                        .child(div().size(px(10.)).rounded_full().bg(sl.color).flex_shrink_0())
+                        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_xs().text_color(p.text).child(sl.name.clone()))
+                        .child(div().flex_shrink_0().text_xs().text_color(p.text_secondary).child(format::size(sl.bytes)))
+                        .child(
+                            div()
+                                .id(("du-sb-bsk", i))
+                                .px_1()
+                                .rounded(theme::RADIUS_SM)
+                                .text_xs()
+                                .text_color(if in_basket { p.accent } else { p.text_tertiary })
+                                .hover(|s| s.bg(p.pressed))
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(pos) = v.basket.iter().position(|&x| x == sid) {
+                                        v.basket.remove(pos);
+                                    } else {
+                                        v.basket.push(sid);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(if in_basket { "✓" } else { "+" }),
+                        ),
                 );
             }
-            return v_flex().size_full().child(header).child(body).into_any_element();
+
+            // Bottom cleanup basket (safe Recycle Bin staging)
+            let basket_bytes: u64 = self.basket.iter().map(|&id| t.weight(id, metric)).sum();
+            let basket_bar = h_flex()
+                .flex_shrink_0()
+                .px_3()
+                .py_1p5()
+                .gap_2()
+                .items_center()
+                .border_t_1()
+                .border_color(p.divider)
+                .bg(p.pressed)
+                .child(div().text_xs().text_color(p.text_secondary).child(if self.basket.is_empty() {
+                    "Click + beside items to stage them for safe cleanup (Recycle Bin)".to_string()
+                } else {
+                    format!("Basket: {} item(s) · {}", self.basket.len(), format::size(basket_bytes))
+                }))
+                .when_some(self.basket_status.as_ref(), |d, msg| {
+                    d.child(div().text_xs().text_color(p.accent).child(msg.clone()))
+                })
+                .child(div().flex_1())
+                .when(!self.basket.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .id("du-bsk-clr")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.basket.clear();
+                                v.basket_status = None;
+                                cx.notify();
+                            }))
+                            .child("Clear"),
+                    )
+                    .child(
+                        div()
+                            .id("du-bsk-del")
+                            .px_2p5()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .bg(rgb(0xd64e48))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(0xffffff))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                if let Some(tr) = v.tree.as_ref() {
+                                    let paths: Vec<PathBuf> = v.basket.iter().map(|&id| tr.path(id)).collect();
+                                    let n = paths.len();
+                                    if n > 0 {
+                                        crate::status_center::delete(cx, paths, false);
+                                        v.basket.clear();
+                                        v.basket_status = Some(format!("Sent {n} item(s) to Recycle Bin."));
+                                        cx.notify();
+                                    }
+                                }
+                            }))
+                            .child("Move to Recycle Bin"),
+                    )
+                });
+
+            let exp_pie = export_bar("du-exp-pie", self.report_export_status.as_deref(), cx);
+            return v_flex()
+                .size_full()
+                .overflow_hidden()
+                .child(header)
+                .child(exp_pie)
+                .child(style_bar)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .child(chart_area)
+                                .child(div().px_3().py_1().text_xs().text_color(p.text_tertiary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(focus_path)),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .w(px(310.))
+                                .flex_shrink_0()
+                                .h_full()
+                                .child(legend)
+                                .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.legend_scroll).id("du-sb-scroll").mode(gpui_kit::component::scroll::ScrollbarMode::Always)),
+                        ),
+                )
+                .child(basket_bar)
+                .into_any_element();
         }
 
         // ---- File Reporter tab (modular folderanalyze::reporter with TOTALS row & proportional bar)
         if tab == Tab::Report {
             let key = (cur, self.report_kind, metric);
             if self.report_cache.as_ref().is_none_or(|(k, _)| *k != key) {
-                let built = crate::folderanalyze::reporter::build_report(t, cur, metric, self.report_kind, &self.classifier);
+                let mut built = crate::folderanalyze::reporter::build_report(t, cur, metric, self.report_kind, &self.classifier);
+                crate::folderanalyze::reporter::sort_report(&mut built, self.report_sort_col, self.report_sort_desc);
                 self.report_cache = Some((key, built));
                 self.report_export_status = None;
             }
@@ -826,9 +1369,13 @@ impl Render for DiskUsageView {
             let root_path = t.path(cur);
             let export_status = self.report_export_status.as_deref();
             let rk = self.report_kind;
+            let sort_col = self.report_sort_col;
+            let sort_desc = self.report_sort_desc;
             let view = crate::folderanalyze::reporter::render_reporter(
                 report_ref,
                 rk,
+                sort_col,
+                sort_desc,
                 &root_path,
                 export_status,
                 &p,
@@ -839,17 +1386,61 @@ impl Render for DiskUsageView {
                     v.report_export_status = None;
                     cx.notify();
                 },
-                |v: &mut Self, cx| {
-                    if let Some((_, rep)) = &v.report_cache {
-                        match crate::folderanalyze::reporter::export_csv(rep, v.report_kind) {
-                            Some(p) => v.report_export_status = Some(format!("Saved: {p}")),
-                            None => v.report_export_status = Some("Export failed".into()),
+                |v: &mut Self, col, cx| {
+                    if v.report_sort_col == col {
+                        v.report_sort_desc = !v.report_sort_desc;
+                    } else {
+                        v.report_sort_col = col;
+                        v.report_sort_desc = matches!(col, ReportSortCol::Size | ReportSortCol::Allocated);
+                    }
+                    if let Some((_, rep)) = &mut v.report_cache {
+                        crate::folderanalyze::reporter::sort_report(rep, v.report_sort_col, v.report_sort_desc);
+                    }
+                    cx.notify();
+                },
+                move |v: &mut Self, fmt, cx| {
+                    let cfg = crate::folderanalyze::settings_page::load_disk_usage_config();
+                    if cfg.ask_report_save_path {
+                        let rx = cx.prompt_for_paths(PathPromptOptions {
+                            files: false,
+                            directories: true,
+                            multiple: false,
+                            prompt: Some("Choose folder to save report".into()),
+                        });
+                        cx.spawn(async move |this, cx| {
+                            if let Ok(Ok(Some(paths))) = rx.await {
+                                if let Some(dir) = paths.into_iter().next() {
+                                    let _ = this.update(cx, |v, cx| {
+                                        if let Some((_, rep)) = &v.report_cache {
+                                            let rpath = v.tree.as_ref().map(|t| t.path(v.cur)).unwrap_or_else(|| v.root.clone());
+                                            match crate::folderanalyze::report_exporter::export_report_to_dir(rep, v.report_kind, &rpath, fmt, &dir) {
+                                                Ok(p) => v.report_export_status = Some(format!("Saved to: {}", p.display())),
+                                                Err(e) => v.report_export_status = Some(format!("Export failed: {e}")),
+                                            }
+                                            cx.notify();
+                                        }
+                                    });
+                                }
+                            }
+                        })
+                        .detach();
+                    } else if let Some((_, rep)) = &v.report_cache {
+                        let rpath = v.tree.as_ref().map(|t| t.path(v.cur)).unwrap_or_else(|| v.root.clone());
+                        match crate::folderanalyze::report_exporter::export_report(rep, v.report_kind, &rpath, fmt) {
+                            Ok(p) => v.report_export_status = Some(format!("Saved to: {}", p.display())),
+                            Err(e) => v.report_export_status = Some(format!("Export failed: {e}")),
                         }
                         cx.notify();
                     }
                 },
                 |v: &mut Self, cx| {
-                    v.set_tab(Tab::Duplicates, cx);
+                    let rpath = v.tree.as_ref().map(|t| t.path(v.cur)).unwrap_or_else(|| v.root.clone());
+                    cx.emit(DiskEvent::OpenTool(rf_core::ToolKind::Duplicates, rpath));
+                },
+                |v: &mut Self, cx| {
+                    let rpath = v.tree.as_ref().map(|t| t.path(v.cur)).unwrap_or_else(|| v.root.clone());
+                    crate::folderanalyze::perm_view::set_next_dirs(vec![rpath.clone()]);
+                    cx.emit(DiskEvent::OpenTool(rf_core::ToolKind::PermissionsReporter, rpath));
                 },
             );
             return v_flex().size_full().overflow_hidden().child(header).child(view).into_any_element();
@@ -857,9 +1448,9 @@ impl Render for DiskUsageView {
         // ---- Bar Graph tab (FolderSizes-style horizontal bar chart)
         if tab == Tab::BarGraph {
             let classifier = self.classifier.clone();
-            let mut bars = v_flex().id("du-bars").flex_1().min_h_0().overflow_y_scroll().p_3().gap_1p5();
+            let mut bars = v_flex().id("du-bars").size_full().overflow_y_scroll().track_scroll(&self.bars_scroll).p_3().gap_1p5();
             let top_max = self.kids.first().map(|&id| t.weight(id, metric)).unwrap_or(1).max(1);
-            for (i, &id) in self.kids.iter().take(40).enumerate() {
+            for (i, &id) in self.kids.iter().take(du_cfg.bar_max_items).enumerate() {
                 let w = t.weight(id, metric);
                 let frac = (w as f32 / top_max as f32).clamp(0.0, 1.0);
                 let share = w as f32 / total as f32 * 100.;
@@ -881,6 +1472,8 @@ impl Render for DiskUsageView {
                         .rounded(theme::RADIUS_SM)
                         .cursor_pointer()
                         .hover(|s| s.bg(p.hover))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |v, _, window, cx| v.context_menu(id, window, cx)))
+                        .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, _, cx| v.open_in_new_tab(id, cx)))
                         .on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| v.activate(id, ev.click_count(), cx)))
                         .child(div().w(px(220.)).flex_shrink_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_sm().child(t.name(id).to_string()))
                         .child(div().flex_1().h(px(14.)).rounded(theme::RADIUS_SM).bg(p.pressed).child(div().h_full().rounded(theme::RADIUS_SM).bg(bar_col).w(relative(frac))))
@@ -888,23 +1481,56 @@ impl Render for DiskUsageView {
                         .child(div().w(px(44.)).flex_shrink_0().text_right().text_xs().text_color(p.text_tertiary).child(crate::i18n::pct(share))),
                 );
             }
-            return v_flex().size_full().child(header).child(bars).into_any_element();
+            let exp_bar = export_bar("du-exp-bar", self.report_export_status.as_deref(), cx);
+            return v_flex()
+                .size_full()
+                .child(header)
+                .child(exp_bar)
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(bars)
+                        .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.bars_scroll).id("du-bars-scroll").mode(gpui_kit::component::scroll::ScrollbarMode::Always)),
+                )
+                .into_any_element();
         }
 
-        // ---- Save Space tab (DiskRoot reclaimable items)
+        // ---- Save Space tab (DiskRoot reclaimable items + Fresher 4-level danger summary)
         if tab == Tab::SaveSpace {
+            use rf_core::classify::DangerZone;
             let classifier = self.classifier.clone();
-            let mut safe_items: Vec<(u32, u64, String, String)> = Vec::new();
+            let mut safe_items: Vec<(u32, u64, String, String, DangerZone)> = Vec::new();
             let mut safe_total = 0u64;
+            let mut zone_totals = [0u64; 4]; // Safe, Low, Medium, High
             for &id in &self.kids {
                 let cls = classifier.classify(&t.path(id), t.is_dir(id));
+                let w = t.weight(id, metric);
+                let dz = DangerZone::from_classification(&cls);
+                match dz {
+                    DangerZone::Safe => zone_totals[0] += w,
+                    DangerZone::Low => zone_totals[1] += w,
+                    DangerZone::Medium => zone_totals[2] += w,
+                    DangerZone::High => zone_totals[3] += w,
+                }
                 if cls.safety == Some(Safety::Green) {
-                    let w = t.weight(id, metric);
                     safe_total = safe_total.saturating_add(w);
-                    safe_items.push((id, w, format!("{} › {}", cls.category, cls.subcategory), cls.note.unwrap_or_default()));
+                    let note = cls.note.unwrap_or_else(|| dz.meaning().to_string());
+                    safe_items.push((id, w, format!("{} › {}", cls.category, cls.subcategory), note, dz));
                 }
             }
-            let mut body = v_flex().id("du-save").flex_1().min_h_0().overflow_y_scroll().p_3().gap_1p5();
+            let mut body = v_flex().id("du-save").size_full().overflow_y_scroll().track_scroll(&self.save_scroll).p_3().gap_1p5();
+            body = body.child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .mb_1()
+                    .child(div().px_2().py_1().rounded(theme::RADIUS_SM).bg(p.pressed).text_xs().text_color(rgb(0x3eb258)).child(format!("Safe (recreated by apps): {}", format::size(zone_totals[0]))))
+                    .child(div().px_2().py_1().rounded(theme::RADIUS_SM).bg(p.pressed).text_xs().text_color(rgb(0x4a90e2)).child(format!("Low (re-downloadable): {}", format::size(zone_totals[1]))))
+                    .child(div().px_2().py_1().rounded(theme::RADIUS_SM).bg(p.pressed).text_xs().text_color(rgb(0xe4ae30)).child(format!("Medium (check first): {}", format::size(zone_totals[2]))))
+                    .child(div().px_2().py_1().rounded(theme::RADIUS_SM).bg(p.pressed).text_xs().text_color(rgb(0xd64e48)).child(format!("High (keep unless sure): {}", format::size(zone_totals[3])))),
+            );
             body = body.child(
                 h_flex()
                     .px_2()
@@ -919,7 +1545,8 @@ impl Render for DiskUsageView {
             if safe_items.is_empty() {
                 body = body.child(div().p_4().text_sm().text_color(p.text_tertiary).child("No 'Safe to clear' items directly inside this folder. Drill into a subfolder or drive root to check caches and temp files."));
             } else {
-                for (i, (id, w, cat_txt, note)) in safe_items.into_iter().enumerate() {
+                for (i, (id, w, cat_txt, note, dz)) in safe_items.into_iter().enumerate() {
+                    let _ = dz;
                     body = body.child(
                         v_flex()
                             .id(("du-save-row", i))
@@ -931,6 +1558,7 @@ impl Render for DiskUsageView {
                             .border_color(p.divider)
                             .cursor_pointer()
                             .hover(|s| s.bg(p.hover))
+                            .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, _, cx| v.open_in_new_tab(id, cx)))
                             .on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| v.activate(id, ev.click_count(), cx)))
                             .on_mouse_down(MouseButton::Right, cx.listener(move |v, _, window, cx| v.context_menu(id, window, cx)))
                             .child(
@@ -945,7 +1573,18 @@ impl Render for DiskUsageView {
                     );
                 }
             }
-            return v_flex().size_full().child(header).child(body).into_any_element();
+            return v_flex()
+                .size_full()
+                .child(header)
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(body)
+                        .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.save_scroll).id("du-save-scroll").mode(gpui_kit::component::scroll::ScrollbarMode::Always)),
+                )
+                .into_any_element();
         }
 
         // ---- list (FolderSizes-style columns + DiskRoot safety filter & badges)
@@ -996,8 +1635,8 @@ impl Render for DiskUsageView {
                     .child(div().w(px(64.)).flex_shrink_0().text_right().child("%"))
                     .child(div().w(px(54.)).flex_shrink_0().text_right().child("Files")),
             );
-        let mut list = v_flex().id("du-list").flex_1().min_h_0().overflow_y_scroll().p_1();
-        for (i, &id) in self.kids.iter().take(LIST_MAX).enumerate() {
+        let mut list = v_flex().id("du-list").size_full().overflow_y_scroll().track_scroll(&self.list_scroll).p_1();
+        for (i, &id) in self.kids.iter().take(du_cfg.list_max_items).enumerate() {
             let w = t.weight(id, metric);
             let frac = w as f32 / total as f32;
             let cat = category_of(t, id);
@@ -1233,33 +1872,220 @@ impl Render for DiskUsageView {
             s
         };
 
+        let show_list = tab != Tab::FolderMap && matches!(self.usage_view, UsageViewMode::Both | UsageViewMode::List);
+        let show_tree = tab == Tab::Usage && self.usage_view == UsageViewMode::Tree;
+        let show_map = tab == Tab::FolderMap || matches!(self.usage_view, UsageViewMode::Both | UsageViewMode::Map);
+
+        let mut list_hdr = Some(list_header);
+        let tree_view: Option<AnyElement> = show_tree.then(|| {
+            let mut flat: Vec<(u32, usize)> = Vec::new();
+            let mut stack: Vec<(u32, usize)> = Vec::new();
+            let mut root_kids: Vec<u32> = t.children(cur).collect();
+            root_kids.sort_by(|&a, &b| t.weight(b, metric).cmp(&t.weight(a, metric)));
+            for id in root_kids.into_iter().rev() {
+                stack.push((id, 0));
+            }
+            while let Some((id, depth)) = stack.pop() {
+                flat.push((id, depth));
+                if flat.len() >= du_cfg.tree_max_rows {
+                    break;
+                }
+                if t.is_dir(id) && self.tree_expanded.contains(&id) {
+                    let mut ch: Vec<u32> = t.children(id).collect();
+                    ch.sort_by(|&a, &b| t.weight(b, metric).cmp(&t.weight(a, metric)));
+                    for cid in ch.into_iter().rev() {
+                        stack.push((cid, depth + 1));
+                    }
+                }
+            }
+            let mut rows = v_flex().id("du-tree-list").size_full().overflow_y_scroll().track_scroll(&self.tree_scroll).p_1().gap_0p5();
+            for (i, (id, depth)) in flat.into_iter().enumerate() {
+                let is_dir = t.is_dir(id);
+                let expanded = is_dir && self.tree_expanded.contains(&id);
+                let w = t.weight(id, metric);
+                let pct = if total > 0 { (w as f64 * 100.0 / total as f64).round() as f32 } else { 0.0 };
+                let bar_frac = if total > 0 { (w as f64 / total as f64).clamp(0.0, 1.0) as f32 } else { 0.0 };
+                let sel = self.selected == Some(id);
+                let name = t.name(id).to_string();
+                let icon_col: Hsla = if is_dir { p.accent } else { p.text_secondary };
+                let files_txt = if is_dir { count(t.files(id) as u64) } else { String::new() };
+                let cls = self.classifier.classify(&t.path(id), is_dir);
+                let safety_txt = cls.safety.map(|s| s.label()).unwrap_or("");
+                let safety_col: Hsla = match cls.safety {
+                    Some(Safety::Green) => rgb(0x3eb258).into(),
+                    Some(Safety::Yellow) => rgb(0xd99b26).into(),
+                    Some(Safety::Red) => rgb(0xd9534f).into(),
+                    None => p.text_tertiary,
+                };
+                let bar_col: Hsla = if is_dir {
+                    let mut c = p.accent;
+                    c.a = 0.28;
+                    c
+                } else {
+                    let mut c = p.text_secondary;
+                    c.a = 0.20;
+                    c
+                };
+                rows = rows.child(
+                    h_flex()
+                        .id(("du-tr", i))
+                        .w_full()
+                        .h(px(26.))
+                        .px_2()
+                        .pl(px(8.0 + depth as f32 * 16.0))
+                        .gap_1p5()
+                        .items_center()
+                        .rounded(theme::RADIUS_SM)
+                        .when(sel, |d| d.bg(p.selection))
+                        .when(!sel, |d| d.hover(|s| s.bg(p.hover)))
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |v, _, window, cx| v.context_menu(id, window, cx)))
+                        .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, _, cx| v.open_in_new_tab(id, cx)))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.selected = Some(id);
+                            if is_dir {
+                                if !v.tree_expanded.remove(&id) {
+                                    v.tree_expanded.insert(id);
+                                }
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .w(px(14.))
+                                .text_xs()
+                                .text_color(p.text_tertiary)
+                                .child(if is_dir { if expanded { "▾" } else { "▸" } } else { "" }),
+                        )
+                        .child(Icon::new(if is_dir { L::Folder } else { L::File }).size(px(14.)).text_color(icon_col))
+                        .child(div().flex_1().min_w_0().text_xs().text_color(p.text).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
+                        .child(
+                            div()
+                                .w(px(110.))
+                                .h(px(8.))
+                                .flex_shrink_0()
+                                .rounded(px(3.))
+                                .bg(p.pressed)
+                                .overflow_hidden()
+                                .when(bar_frac > 0.0, |d| d.child(div().h_full().w(relative(bar_frac)).bg(bar_col))),
+                        )
+                        .child(div().w(px(58.)).flex_shrink_0().text_xs().text_color(safety_col).child(safety_txt))
+                        .child(div().w(px(84.)).flex_shrink_0().text_right().text_xs().text_color(p.text_secondary).child(format::size(w)))
+                        .child(div().w(px(46.)).flex_shrink_0().text_right().text_xs().text_color(p.text_tertiary).child(crate::i18n::pct(pct)))
+                        .child(div().w(px(56.)).flex_shrink_0().text_right().text_xs().text_color(p.text_tertiary).child(files_txt)),
+                );
+            }
+            let hdr = list_hdr.take().unwrap();
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(hdr)
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(rows)
+                        .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.tree_scroll).id("du-tree-scroll").mode(gpui_kit::component::scroll::ScrollbarMode::Always)),
+                )
+                .into_any_element()
+        });
+
+        let exp_main = export_bar("du-exp-main", self.report_export_status.as_deref(), cx);
         v_flex()
             .size_full()
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|v, _: &MouseDownEvent, _, cx| if v.can_back() { v.back(cx); cx.stop_propagation(); }))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|v, _: &MouseDownEvent, _, cx| if v.can_forward() { v.forward(cx); cx.stop_propagation(); }))
             .child(header)
+            .child(exp_main)
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
-                    .when(tab != Tab::FolderMap, |d| {
-                        d.child(v_flex().w(px(480.)).flex_shrink_0().h_full().border_r_1().border_color(p.divider).child(list_header).child(list))
+                    .when(show_list, |d| {
+                        let pane = v_flex()
+                            .h_full()
+                            .when_some(list_hdr.take(), |p, h| p.child(h))
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(list)
+                                    .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.list_scroll).id("du-list-scroll").mode(gpui_kit::component::scroll::ScrollbarMode::Always)),
+                            );
+                        if show_map {
+                            d.child(pane.w(px(480.)).flex_shrink_0().border_r_1().border_color(p.divider))
+                        } else {
+                            d.child(pane.flex_1().min_w_0())
+                        }
                     })
-                    .child(div().relative().flex_1().min_w_0().h_full().p_2().child(div().relative().size_full().child(probe).child(map))),
+                    .when_some(tree_view, |d, tv| d.child(tv))
+                    .when(show_map, |d| {
+                        d.child(div().relative().flex_1().min_w_0().h_full().p_2().child(div().relative().size_full().child(probe).child(map)))
+                    }),
             )
-            .child(
-                div()
+            .child({
+                let foot_path = t.path(focus).to_string_lossy().into_owned();
+                let foot_share = if total > 0 {
+                    format!("{:.1}% of folder", t.weight(focus, metric) as f64 * 100.0 / total as f64)
+                } else {
+                    String::new()
+                };
+                let copy_foot = foot_path.clone();
+                let foot_btn = |id: &'static str, label: &'static str| {
+                    div()
+                        .id(id)
+                        .px_2()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(p.divider)
+                        .bg(p.pressed)
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.hover))
+                        .child(label)
+                };
+                h_flex()
+                    .flex_shrink_0()
                     .px_3()
-                    .py_1p5()
+                    .py_1()
+                    .gap_2()
+                    .items_center()
                     .border_t_1()
                     .border_color(p.divider)
-                    .text_xs()
-                    .text_color(p.text_secondary)
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .child(foot),
-            )
+                    .bg(p.window_bg)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(foot),
+                    )
+                    .when(!foot_share.is_empty(), |d| {
+                        d.child(div().text_xs().text_color(p.text_tertiary).whitespace_nowrap().child(foot_share))
+                    })
+                    .child(foot_btn("du-ft-copy", "Copy Path").on_click(cx.listener(move |_, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_foot.clone()));
+                    })))
+                    .child(foot_btn("du-ft-show", "Show in folder").on_click(cx.listener(move |v, _, _, cx| {
+                        v.show_in_folder(focus, cx);
+                    })))
+                    .when(focus != cur, |d| {
+                        d.child(foot_btn("du-ft-del", "Delete").on_click(cx.listener(move |v, _, _, cx| {
+                            if let Some(tr) = v.tree.as_ref() {
+                                cx.emit(DiskEvent::Delete(tr.path(focus)));
+                            }
+                        })))
+                    })
+            })
             .into_any_element()
     }
 }

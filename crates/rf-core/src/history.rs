@@ -1,5 +1,133 @@
 use std::path::{Path, PathBuf};
 
+/// Dedicated Extra Feature / viewer tab kinds hosted in `tool_tab.rs` (separate from `Location::DiskUsage`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ToolKind {
+    EmptyFolders,
+    Compare,
+    DriveHealth,
+    Duplicates,
+    FontViewer,
+    ComicViewer,
+    EpubViewer,
+    ImageViewer,
+    GitLog,
+    GitHistory,
+    AdvancedSearch,
+    BatchHash,
+    TimeAttrs,
+    PermissionsReporter,
+    FolderMonitor,
+    FileOrganizer,
+    BulkCreate,
+    SplitCombine,
+    NtfsTools,
+    TimeMachine,
+    HexViewer,
+    Timeline,
+    QuickTriage,
+    FileLocker,
+    AdvancedRename,
+}
+
+impl ToolKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::EmptyFolders => "Empty Folder Removal",
+            Self::Compare => "Folder Compare",
+            Self::DriveHealth => "Drive Health",
+            Self::Duplicates => "Duplicate Search",
+            Self::FontViewer => "Font Viewer",
+            Self::ComicViewer => "Comic Viewer",
+            Self::EpubViewer => "EPUB Reader",
+            Self::ImageViewer => "Image Viewer",
+            Self::GitLog => "Git Log",
+            Self::GitHistory => "Git History",
+            Self::AdvancedSearch => "Advanced Search",
+            Self::BatchHash => "Batch Hash",
+            Self::TimeAttrs => "Timestamps & Attributes",
+            Self::PermissionsReporter => "Permissions Reporter",
+            Self::FolderMonitor => "Folder Monitor",
+            Self::FileOrganizer => "File Organizer",
+            Self::BulkCreate => "Create Folders & Files",
+            Self::SplitCombine => "Split & Combine",
+            Self::NtfsTools => "NTFS Tools",
+            Self::TimeMachine => "Time Machine",
+            Self::HexViewer => "Hex Viewer",
+            Self::Timeline => "Timeline",
+            Self::QuickTriage => "Quick Triage",
+            Self::FileLocker => "File Locker",
+            Self::AdvancedRename => "Advanced Bulk Rename",
+        }
+    }
+
+    pub fn format_title(self, path: &Path) -> String {
+        format!("{} — {}", self.label(), display_name(path))
+    }
+
+    /// Stable identifier used when persisting tool tabs in the saved session.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::EmptyFolders => "empty-folders",
+            Self::Compare => "compare",
+            Self::DriveHealth => "drive-health",
+            Self::Duplicates => "duplicates",
+            Self::FontViewer => "font-viewer",
+            Self::ComicViewer => "comic-viewer",
+            Self::EpubViewer => "epub-viewer",
+            Self::ImageViewer => "image-viewer",
+            Self::GitLog => "git-log",
+            Self::GitHistory => "git-history",
+            Self::AdvancedSearch => "advanced-search",
+            Self::BatchHash => "batch-hash",
+            Self::TimeAttrs => "time-attrs",
+            Self::PermissionsReporter => "permissions-reporter",
+            Self::FolderMonitor => "folder-monitor",
+            Self::FileOrganizer => "file-organizer",
+            Self::BulkCreate => "bulk-create",
+            Self::SplitCombine => "split-combine",
+            Self::NtfsTools => "ntfs-tools",
+            Self::TimeMachine => "time-machine",
+            Self::HexViewer => "hex-viewer",
+            Self::Timeline => "timeline",
+            Self::QuickTriage => "quick-triage",
+            Self::FileLocker => "file-locker",
+            Self::AdvancedRename => "advanced-rename",
+        }
+    }
+
+    pub fn from_slug(s: &str) -> Option<Self> {
+        Some(match s {
+            "empty-folders" => Self::EmptyFolders,
+            "compare" => Self::Compare,
+            "drive-health" => Self::DriveHealth,
+            "duplicates" => Self::Duplicates,
+            "font-viewer" => Self::FontViewer,
+            "comic-viewer" => Self::ComicViewer,
+            "epub-viewer" => Self::EpubViewer,
+            "image-viewer" => Self::ImageViewer,
+            "git-log" => Self::GitLog,
+            "git-history" => Self::GitHistory,
+            "advanced-search" => Self::AdvancedSearch,
+            "batch-hash" => Self::BatchHash,
+            "time-attrs" => Self::TimeAttrs,
+            "permissions-reporter" => Self::PermissionsReporter,
+            "folder-monitor" => Self::FolderMonitor,
+            "file-organizer" => Self::FileOrganizer,
+            "bulk-create" => Self::BulkCreate,
+            "split-combine" => Self::SplitCombine,
+            "ntfs-tools" => Self::NtfsTools,
+            "time-machine" => Self::TimeMachine,
+            "hex-viewer" => Self::HexViewer,
+            "timeline" => Self::Timeline,
+            "quick-triage" => Self::QuickTriage,
+            "file-locker" => Self::FileLocker,
+            "advanced-rename" => Self::AdvancedRename,
+            _ => return None,
+        })
+    }
+}
+
 /// Where a tab is pointing.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Location {
@@ -19,6 +147,8 @@ pub enum Location {
     Shell { parsing: String, name: String },
     /// Where the space goes under a folder or drive (the disk usage view).
     DiskUsage(PathBuf),
+    /// A dedicated Extra Feature / viewer tab (separate from DiskUsage).
+    Tool(ToolKind, PathBuf),
     /// HyperDownload's page: what is downloading and what was downloaded.
     Downloads,
     /// The "What's new" page a window shows once after an update (not saved in a session: it is only ever shown once).
@@ -85,6 +215,7 @@ impl Location {
             Location::Path(p) => Location::Path(clean_path(&p)),
             Location::Search { root, query } => Location::Search { root: clean_path(&root), query },
             Location::DiskUsage(p) => Location::DiskUsage(clean_path(&p)),
+            Location::Tool(k, p) => Location::Tool(k, clean_path(&p)),
             other => other,
         }
     }
@@ -112,6 +243,7 @@ impl Location {
             },
             Location::Search { root, .. } => Some(Location::Path(root.clone())),
             Location::DiskUsage(p) => Some(Location::Path(p.clone())),
+            Location::Tool(_, p) => Some(p.parent().map(|par| Location::Path(par.to_path_buf())).unwrap_or_else(|| Location::Path(p.clone()))),
             Location::RecycleBin | Location::Settings | Location::Tag(_) | Location::Library { .. } | Location::Downloads | Location::WhatsNew => {
                 Some(Location::Home)
             }
@@ -132,6 +264,7 @@ impl Location {
             Location::Shell { parsing, name } if name.is_empty() => shell_last_segment(parsing).to_string(),
             Location::Shell { name, .. } => name.clone(),
             Location::DiskUsage(p) => crate::tr::tr("Disk kullanımı — {name}").replace("{name}", &display_name(p)),
+            Location::Tool(k, p) => k.format_title(p),
             Location::Downloads => "HyperDownload".into(),
             Location::WhatsNew => "Yenilikler".into(),
             Location::Path(p) => display_name(p),

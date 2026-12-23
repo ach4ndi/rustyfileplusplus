@@ -10,14 +10,23 @@ pub enum EmptyDeleteMode {
     #[default]
     RecycleBin,
     Permanent,
+    MoveToFolder,
     Simulate,
 }
 
 impl EmptyDeleteMode {
+    pub const ALL: [Self; 4] = [
+        Self::RecycleBin,
+        Self::Permanent,
+        Self::MoveToFolder,
+        Self::Simulate,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             EmptyDeleteMode::RecycleBin => "Move to Recycle Bin (safe)",
             EmptyDeleteMode::Permanent => "Delete permanently (no undo)",
+            EmptyDeleteMode::MoveToFolder => "Move to folder (quarantine)",
             EmptyDeleteMode::Simulate => "Simulate only (dry run)",
         }
     }
@@ -26,7 +35,17 @@ impl EmptyDeleteMode {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EmptyDirSettings {
+    pub scan_folders: Vec<String>,
     pub delete_mode: EmptyDeleteMode,
+    pub move_dest_dir: String,
+    pub retain_structure_on_move: bool,
+    pub delete_parents_recursively: bool,
+    pub keep_root_folder: bool,
+    pub ignore_symlinks: bool,
+    pub confirm_before_delete: bool,
+    pub always_show_scrollbars: bool,
+    pub log_deleted_paths: bool,
+    pub default_view_mode: String, // "tree" or "list"
     pub zero_kb_counts_as_empty: bool,
     pub detect_clipboard_paths: bool,
     pub ignore_hidden_folders: bool,
@@ -43,7 +62,17 @@ pub struct EmptyDirSettings {
 impl Default for EmptyDirSettings {
     fn default() -> Self {
         Self {
+            scan_folders: Vec::new(),
             delete_mode: EmptyDeleteMode::RecycleBin,
+            move_dest_dir: String::new(),
+            retain_structure_on_move: true,
+            delete_parents_recursively: true,
+            keep_root_folder: true,
+            ignore_symlinks: true,
+            confirm_before_delete: true,
+            always_show_scrollbars: true,
+            log_deleted_paths: false,
+            default_view_mode: "tree".into(),
             zero_kb_counts_as_empty: true,
             detect_clipboard_paths: false,
             ignore_hidden_folders: false,

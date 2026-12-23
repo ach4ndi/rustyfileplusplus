@@ -34,7 +34,7 @@ pub mod transfer;
 pub mod treemap;
 
 pub use entry::{Entry, EntryKind, attrs};
-pub use history::{History, Location};
+pub use history::{History, Location, ToolKind};
 pub use sort::{SortDir, SortKey, SortSpec, SortThen};
 
 /// Renames an unreadable settings/data file to `<name>.bozuk-<unix secs>` so a later save

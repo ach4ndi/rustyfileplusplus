@@ -43,6 +43,12 @@ serde_json.workspace = true
 md-5.workspace = true
 sha1.workspace = true
 sha2.workspace = true
+sha3 = "0.12.0"
+shake = "0.1.0"
+blake2 = "0.11.0"
+xxhash-rust = { version = "0.8.21", features = ["xxh32", "xxh64", "xxh3"] }
+crc = "3.4.0"
+adler2 = "2.0.1"
 crc32fast.workspace = true
 # the compound files of the jump lists (jumplists/), read from bytes held in memory; the crate's writer is used by tests only
 cfb = "0.14"

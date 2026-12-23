@@ -235,6 +235,9 @@ pub(crate) fn score(label: &str, q: &str) -> Option<i32> {
     if q.is_empty() {
         return Some(0);
     }
+    if rf_core::folderanalyze::search_palette::has_extended_syntax(q) {
+        return rf_core::folderanalyze::search_palette::tv_match_score(label, q);
+    }
     let l = label.to_lowercase();
     if let Some(i) = l.find(q) {
         return Some(100 - i as i32);
@@ -500,6 +503,16 @@ impl Render for CommandPalette {
                                 cx.stop_propagation();
                                 cx.emit(PaletteEvent::Dismiss);
                             }
+                            "t" if ev.keystroke.modifiers.control => {
+                                this.mode = match this.mode {
+                                    PaletteMode::Commands { .. } => PaletteMode::Folders,
+                                    PaletteMode::Folders => PaletteMode::Tabs,
+                                    PaletteMode::Tabs => PaletteMode::Commands { with_folders: true },
+                                };
+                                this.refilter(cx);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
                             _ => {}
                         }
                     }))
@@ -519,6 +532,70 @@ impl Render for CommandPalette {
                                             .size(px(14.))
                                             .text_color(p.text_secondary),
                                     ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .px_1()
+                            .gap_1()
+                            .items_center()
+                            .child(
+                                div()
+                                    .id("pal-ch-cmd")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(theme::RADIUS_SM)
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .bg(if matches!(self.mode, PaletteMode::Commands { .. }) { p.selection } else { p.pressed })
+                                    .text_color(if matches!(self.mode, PaletteMode::Commands { .. }) { p.text } else { p.text_secondary })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.mode = PaletteMode::Commands { with_folders: true };
+                                        this.refilter(cx);
+                                        cx.notify();
+                                    }))
+                                    .child("Commands"),
+                            )
+                            .child(
+                                div()
+                                    .id("pal-ch-fld")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(theme::RADIUS_SM)
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .bg(if self.mode == PaletteMode::Folders { p.selection } else { p.pressed })
+                                    .text_color(if self.mode == PaletteMode::Folders { p.text } else { p.text_secondary })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.mode = PaletteMode::Folders;
+                                        this.refilter(cx);
+                                        cx.notify();
+                                    }))
+                                    .child("Folders"),
+                            )
+                            .child(
+                                div()
+                                    .id("pal-ch-tab")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(theme::RADIUS_SM)
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .bg(if self.mode == PaletteMode::Tabs { p.selection } else { p.pressed })
+                                    .text_color(if self.mode == PaletteMode::Tabs { p.text } else { p.text_secondary })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.mode = PaletteMode::Tabs;
+                                        this.refilter(cx);
+                                        cx.notify();
+                                    }))
+                                    .child("Tabs"),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.text_tertiary)
+                                    .child("Ctrl+T switch · 'exact ^pre suf$ !not"),
                             ),
                     )
                     .child(div().relative().child(list).when(scrolls, |d| {

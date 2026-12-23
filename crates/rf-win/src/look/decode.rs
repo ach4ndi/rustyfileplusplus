@@ -290,22 +290,43 @@ fn wic(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let dec = f.CreateDecoderFromFilename(PCWSTR(w.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
-        let frame = dec.GetFrame(0)?;
-        let (mut fw, mut fh) = (0u32, 0u32);
-        frame.GetSize(&mut fw, &mut fh)?;
-        let (nw, nh) = fit(fw, fh, max_side);
-        let mut src: IWICBitmapSource = frame.cast()?;
-        if (nw, nh) != (fw, fh) {
-            let sc = f.CreateBitmapScaler()?;
-            sc.Initialize(&src, nw, nh, WICBitmapInterpolationModeFant)?;
-            src = sc.cast()?;
+        let count = dec.GetFrameCount().unwrap_or(1).max(1).min(MAX_FRAMES as u32);
+        let mut frames = Vec::with_capacity(count.min(64) as usize);
+        let mut kept_bytes = 0usize;
+        let (mut width, mut height) = (0u32, 0u32);
+        for idx in 0..count {
+            let Ok(frame) = dec.GetFrame(idx) else { break };
+            let (mut fw, mut fh) = (0u32, 0u32);
+            if frame.GetSize(&mut fw, &mut fh).is_err() {
+                break;
+            }
+            if idx == 0 {
+                width = fw;
+                height = fh;
+            }
+            let (nw, nh) = fit(fw, fh, max_side);
+            let mut src: IWICBitmapSource = frame.cast()?;
+            if (nw, nh) != (fw, fh) {
+                let sc = f.CreateBitmapScaler()?;
+                sc.Initialize(&src, nw, nh, WICBitmapInterpolationModeFant)?;
+                src = sc.cast()?;
+            }
+            let conv = f.CreateFormatConverter()?;
+            conv.Initialize(&src, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+            let stride = nw * 4;
+            let need = (stride * nh) as usize;
+            if idx > 0 && kept_bytes.saturating_add(need) > MAX_FRAME_BYTES {
+                break;
+            }
+            let mut data = vec![0u8; need];
+            conv.CopyPixels(std::ptr::null(), stride, &mut data)?;
+            kept_bytes = kept_bytes.saturating_add(need);
+            frames.push((Bgra { width: nw, height: nh, data }, if count > 1 { 100 } else { 0 }));
         }
-        let conv = f.CreateFormatConverter()?;
-        conv.Initialize(&src, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
-        let stride = nw * 4;
-        let mut data = vec![0u8; (stride * nh) as usize];
-        conv.CopyPixels(std::ptr::null(), stride, &mut data)?;
-        Ok(Decoded { source: DecodedSource::WindowsCodec, frames: vec![(Bgra { width: nw, height: nh, data }, 0)], orientation: 1, exif: Vec::new(), width: fw, height: fh })
+        if frames.is_empty() {
+            return Err(anyhow!("WIC decoder returned 0 frames"));
+        }
+        Ok(Decoded { source: DecodedSource::WindowsCodec, frames, orientation: 1, exif: Vec::new(), width, height })
     }
 }
 

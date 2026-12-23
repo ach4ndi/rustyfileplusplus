@@ -1918,6 +1918,8 @@ pub struct FolderView {
     _bin_sub: Option<Subscription>,
     /// The disk usage page of this tab (kept while the tab stays on that folder).
     disk_usage: Option<Entity<crate::disk_usage::DiskUsageView>>,
+    /// Dedicated Extra Feature / viewer tab (`Location::Tool(ToolKind, PathBuf)`).
+    tool_tab: Option<Entity<crate::tool_tab::ToolTabView>>,
     /// HyperDownload's page, while this view shows it.
     downloads: Option<Entity<crate::downloads_view::DownloadsView>>,
     /// Git status of the repository containing this folder (if any).
@@ -2012,7 +2014,18 @@ pub struct FolderView {
 impl EventEmitter<FolderEvent> for FolderView {}
 
 impl Focusable for FolderView {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        if matches!(
+            self.location(),
+            Location::Tool(
+                rf_core::ToolKind::ImageViewer | rf_core::ToolKind::ComicViewer | rf_core::ToolKind::EpubViewer,
+                _
+            )
+        ) {
+            if let Some(tv) = &self.tool_tab {
+                return tv.read(cx).focus_handle(cx);
+            }
+        }
         self.focus.clone()
     }
 }
@@ -2359,6 +2372,7 @@ impl FolderView {
             recycle: None,
             _bin_sub: None,
             disk_usage: None,
+            tool_tab: None,
             downloads: None,
             git: None,
             git_commits: None,
@@ -2439,6 +2453,12 @@ impl FolderView {
         if let Location::DiskUsage(p) = self.location() {
             return crate::disk_usage::title(p);
         }
+        if let Location::Tool(k, p) = self.location() {
+            if let Some(tv) = &self.tool_tab {
+                return crate::tool_tab::title(*k, tv.read(cx).target());
+            }
+            return crate::tool_tab::title(*k, p);
+        }
         crate::i18n::td(&self.location().title())
     }
 
@@ -2452,7 +2472,8 @@ impl FolderView {
             Location::Library { .. } => L::Library,
             Location::Shell { parsing, .. } if parsing.eq_ignore_ascii_case(rf_win::shellfolder::THIS_PC) => L::Monitor,
             Location::Shell { .. } => L::Usb,
-            Location::DiskUsage(_) => L::ChartPie,
+            Location::DiskUsage(p) => crate::disk_usage::tab_icon(p),
+            Location::Tool(k, _) => crate::tool_tab::tab_icon(*k),
             Location::Downloads => L::ArrowDownToLine,
             Location::WhatsNew => L::Sparkles,
             Location::Path(p) if rf_win::network::server_root(p).is_some() => L::Server,
@@ -3096,6 +3117,10 @@ impl FolderView {
 
     pub(crate) fn analysis(&self) -> Option<Entity<crate::disk_usage::DiskUsageView>> {
         self.disk_usage.clone()
+    }
+
+    pub(crate) fn tool_view(&self) -> Option<Entity<crate::tool_tab::ToolTabView>> {
+        self.tool_tab.clone()
     }
 
     /// The Recycle Bin page reads the bin again; nothing anywhere else (issue 609: a tab showing the bin did not see what another
@@ -7831,7 +7856,7 @@ impl FolderView {
         // Settings → "tc_keys", Total Commander's keys: Space marks or unmarks the item under the cursor (it stays), * marks all or
         // none, F3 is the preview (Space's, upstream). The list has the keyboard here, so a text box never gets these; a name being
         // typed ahead keeps its Space.
-        let tc_list = self.tc_on && !matches!(self.location(), Location::Home | Location::Settings | Location::DiskUsage(_) | Location::Downloads | Location::WhatsNew);
+        let tc_list = self.tc_on && !matches!(self.location(), Location::Home | Location::Settings | Location::DiskUsage(_) | Location::Tool(_, _) | Location::Downloads | Location::WhatsNew);
         if tc_list && self.renaming.is_none() && !m.control && !m.alt && !m.platform {
             let typing = !self.typeahead.0.is_empty() && now.duration_since(self.typeahead.1) <= std::time::Duration::from_millis(900);
             let star = ev.keystroke.key_char.as_deref() == Some("*");
@@ -8559,7 +8584,7 @@ impl FolderView {
         let handle = match self.location() {
             // (the What's new page scrolls with the same handle: only the shown page's tab draws it)
             Location::Settings | Location::WhatsNew => self.settings_scroll.clone(),
-            Location::Home | Location::DiskUsage(_) | Location::Downloads | Location::RecycleBin => return,
+            Location::Home | Location::DiskUsage(_) | Location::Tool(_, _) | Location::Downloads | Location::RecycleBin => return,
             _ if self.view_mode == ViewMode::Columns => return,
             _ => self.scroll.0.borrow().base_handle.clone(),
         };
@@ -8968,6 +8993,38 @@ impl FolderView {
         }
         let Some(path) = self.path_of(ei) else { return };
         let e = &self.entries[ei as usize];
+        // Check Extra Feature internal viewers first (Comic, EPUB) so `.cbz`/`.cbr`/`.cb7`/`.epub`
+        // open in their dedicated tabs instead of being browsed as plain archive folders.
+        if !e.is_dir() && !self.picking {
+            // Custom portable File Associations (XYplorer-style `ext;ext>program.exe`).
+            if let Some(cfg_dir) = crate::settings::app_dir() {
+                let assoc = rf_core::folderanalyze::file_assoc::FileAssocConfig::load(&cfg_dir);
+                let base_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
+                if let Some(prog) = assoc.match_program(&path, base_dir.as_deref()) {
+                    let target = path.clone();
+                    std::thread::spawn(move || {
+                        let _ = std::process::Command::new(prog).arg(target).spawn();
+                    });
+                    return;
+                }
+            }
+            if rf_core::folderanalyze::media_config::is_comic_file(&path)
+                && crate::settings::app_dir()
+                    .map(|d| rf_core::folderanalyze::media_config::ComicViewerConfig::load(&d).open_on_double_click)
+                    .unwrap_or(true)
+            {
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::ComicViewer, path)));
+                return;
+            }
+            if rf_core::folderanalyze::media_config::is_epub_file(&path)
+                && crate::settings::app_dir()
+                    .map(|d| rf_core::folderanalyze::media_config::EpubViewerConfig::load(&d).open_on_double_click)
+                    .unwrap_or(true)
+            {
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::EpubViewer, path)));
+                return;
+            }
+        }
         // a later part of a split archive opens the whole archive, from its first part when that is listed here too
         let first = crate::archive_view::first_part(&path)
             .filter(|f| f.file_name().and_then(|n| n.to_str()).is_some_and(|n| self.entries.iter().any(|x| *x.name == *n)));
@@ -9010,6 +9067,18 @@ impl FolderView {
             cx.emit(FolderEvent::Picked(vec![path]));
         } else if is_lnk(&path) {
             self.open_shortcut(path, cx);
+        } else if rf_core::folderanalyze::font_config::is_font_file(&path)
+            && crate::settings::app_dir()
+                .map(|d| rf_core::folderanalyze::font_config::FontViewerConfig::load(&d).open_on_double_click)
+                .unwrap_or(true)
+        {
+            cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::FontViewer, path)));
+        } else if rf_core::folderanalyze::media_config::is_image_file(&path)
+            && crate::settings::app_dir()
+                .map(|d| rf_core::folderanalyze::media_config::ImageViewerConfig::load(&d).open_in_internal_viewer)
+                .unwrap_or(true)
+        {
+            cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::ImageViewer, path)));
         } else if crate::workspace::opens_in_look(&path, cx) {
             // Settings → DirectLook → "Open pictures in DirectLook": the picture shows in the preview window instead of going to
             // the system's photo viewer, so the arrows in it (and on it) step through the folder it lies in
@@ -13276,13 +13345,13 @@ impl Render for FolderView {
                         let dv = cx.new(|cx| crate::disk_usage::DiskUsageView::new(root, cx));
                         cx.subscribe_in(&dv, window, |this, _, ev: &crate::disk_usage::DiskEvent, window, cx| match ev {
                             crate::disk_usage::DiskEvent::ShowInFolder(path) => {
-                                if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
-                                    this.set_reselect(name.to_string_lossy().into_owned());
-                                    this.navigate(Location::Path(parent.to_path_buf()), cx);
+                                if let Some(parent) = path.parent() {
+                                    cx.emit(FolderEvent::OpenInNewTab(Location::Path(parent.to_path_buf())));
                                 }
                             }
                             // (this tab stays on the analysis: the workspace opens the folder in a tab of its own)
                             crate::disk_usage::DiskEvent::OpenInNewTab(path) => cx.emit(FolderEvent::OpenInNewTab(Location::Path(path.clone()))),
+                            crate::disk_usage::DiskEvent::OpenTool(kind, path) => cx.emit(FolderEvent::OpenInNewTab(Location::Tool(*kind, path.clone()))),
                             crate::disk_usage::DiskEvent::Delete(path) => this.delete_paths(vec![path.clone()], false, window, cx),
                         })
                         .detach();
@@ -13291,6 +13360,18 @@ impl Render for FolderView {
                     }
                 };
                 self.wrap_nav_anim(div().size_full().child(dv).into_any_element(), true)
+            }
+            Location::Tool(kind, target) => {
+                let (kind, target) = (*kind, target.clone());
+                let tv = match &self.tool_tab {
+                    Some(tv) if tv.read(cx).kind() == kind && tv.read(cx).initial_target() == target => tv.clone(),
+                    _ => {
+                        let tv = cx.new(|cx| crate::tool_tab::ToolTabView::new(kind, target, cx));
+                        self.tool_tab = Some(tv.clone());
+                        tv
+                    }
+                };
+                self.wrap_nav_anim(div().size_full().child(tv).into_any_element(), true)
             }
             Location::Downloads => {
                 let dv = match &self.downloads {

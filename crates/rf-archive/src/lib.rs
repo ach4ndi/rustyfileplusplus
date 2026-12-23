@@ -351,6 +351,7 @@ const SUFFIXES: &[(&str, Kind)] = &[
     (".apk", Kind::Zip),
     (".nupkg", Kind::Zip),
     (".vsix", Kind::Zip),
+    (".epub", Kind::Zip),
     (".rar", Kind::Rar),
     (".iso", Kind::Iso),
     (".7z", Kind::SevenZ),

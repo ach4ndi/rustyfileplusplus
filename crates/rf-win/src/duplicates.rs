@@ -28,6 +28,8 @@ use crate::diskusage::DiskTree;
 
 /// What the second step reads of each file.
 pub const HEAD: u64 = 64 * 1024;
+/// What the suffix/tail step reads from the end of large files (`fclones`-style Stage 2.5).
+pub const TAIL: u64 = 64 * 1024;
 const BUF: usize = 1 << 20;
 
 /// Which step the search is in, for its progress line.
@@ -38,9 +40,11 @@ pub enum Phase {
     Sizes = 0,
     /// Reading the first 64 KB of each file that shares its size.
     Starts = 1,
-    /// Reading whole files whose starts are the same.
+    /// Reading whole files whose starts (and tails) are the same.
     Whole = 2,
     Done = 3,
+    /// Reading the last 64 KB of each large file whose start matched.
+    Tails = 4,
 }
 
 /// Counters a search updates as it goes (atomics: reading them costs nothing). `files`/`bytes` count the current phase's work.
@@ -59,6 +63,7 @@ impl Progress {
             0 => Phase::Sizes,
             1 => Phase::Starts,
             2 => Phase::Whole,
+            4 => Phase::Tails,
             _ => Phase::Done,
         }
     }
@@ -324,6 +329,18 @@ fn read_start(c: &Candidate, roots: &[String], cancel: &AtomicBool, progress: &P
     Some(Read1 { path: c.path.clone(), size, modified, protected: is_protected(&c.path, a, roots), id, head })
 }
 
+/// Reads the last `TAIL` bytes of a file whose start matched (`fclones`-style suffix hashing).
+fn read_tail(r: &Read1, cancel: &AtomicBool, progress: &Progress) -> Option<[u8; 32]> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = open(&r.path)?;
+    if file_id(&f)? != r.id || f.metadata().ok()?.len() != r.size {
+        return None;
+    }
+    let off = r.size.saturating_sub(TAIL);
+    f.seek(SeekFrom::Start(off)).ok()?;
+    hash(&mut f, r.size - off, cancel, progress)
+}
+
 /// The whole-content hash of a file whose start was read. The file must still be the one read then.
 fn read_whole(r: &Read1, cancel: &AtomicBool, progress: &Progress) -> Option<[u8; 32]> {
     let mut f = open(&r.path)?;
@@ -381,9 +398,35 @@ fn find_in(groups: Vec<Vec<Candidate>>, cancel: &AtomicBool, progress: &Progress
             pending.push(g);
         }
     }
-    let (done, whole): (Vec<_>, Vec<_>) = pending.into_iter().partition(|g| g[0].0.size <= HEAD);
+    let (done, rest): (Vec<_>, Vec<_>) = pending.into_iter().partition(|g| g[0].0.size <= HEAD);
     let mut out: Vec<Group> = done.into_iter().map(to_group).collect();
-    // step 3: whole files, where the start was not all of them
+    // step 2.5 (`fclones`-style): suffix/tail hash on files larger than HEAD + TAIL before reading whole files
+    let (tail_cand, direct_whole): (Vec<_>, Vec<_>) = rest.into_iter().partition(|g| g[0].0.size > HEAD + TAIL);
+    let mut whole: Vec<Vec<(Read1, Vec<PathBuf>)>> = direct_whole;
+    if !tail_cand.is_empty() {
+        let tail_todo: Vec<&(Read1, Vec<PathBuf>)> = tail_cand.iter().flatten().collect();
+        progress.start(Phase::Tails, tail_todo.len() as u64, tail_todo.len() as u64 * TAIL);
+        let tails: Mutex<HashMap<PathBuf, [u8; 32]>> = Mutex::default();
+        tail_todo.par_iter().for_each(|(r, _)| {
+            if let Some(h) = read_tail(r, cancel, progress) {
+                tails.lock().insert(r.path.clone(), h);
+            } else if !cancel.load(Ordering::Relaxed) {
+                skipped.fetch_add(1, Ordering::Relaxed);
+            }
+            progress.files_done.fetch_add(1, Ordering::Relaxed);
+        });
+        if cancel.load(Ordering::Relaxed) {
+            return Outcome { cancelled: true, ..Outcome::default() };
+        }
+        let tails = tails.into_inner();
+        for g in tail_cand {
+            let kept: Vec<_> = g.into_iter().filter(|(r, _)| tails.contains_key(&r.path)).collect();
+            for sub in split_by(kept, |(r, _)| tails[&r.path]) {
+                whole.push(sub);
+            }
+        }
+    }
+    // step 3: whole files, where the start (and tail) was not all of them
     let todo: Vec<&(Read1, Vec<PathBuf>)> = whole.iter().flatten().collect();
     progress.start(Phase::Whole, todo.len() as u64, todo.iter().map(|(r, _)| r.size).sum());
     let hashed: Mutex<HashMap<PathBuf, [u8; 32]>> = Mutex::default();
@@ -425,7 +468,11 @@ fn to_group(g: Vec<(Read1, Vec<PathBuf>)>) -> Group {
 pub fn readers_for(root: &Path) -> usize {
     let letter = crate::diskusage::drive_letter(root);
     let penalty = letter.and_then(|l| crate::drives::seek_penalty(Path::new(&format!("{l}:\\"))));
-    if penalty == Some(true) { 1 } else { 4 }
+    if penalty == Some(true) {
+        1
+    } else {
+        std::thread::available_parallelism().map(|n| n.get().clamp(4, 12)).unwrap_or(4)
+    }
 }
 
 /// A search running in the background. Dropping it (closing the tab, a new search) stops it.

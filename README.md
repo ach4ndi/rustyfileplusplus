@@ -680,6 +680,33 @@ Built with [windows-rs](https://github.com/microsoft/windows-rs), [Velopack](htt
 [Cal Sans UI](https://github.com/calcom/sans-ui) by Mark Davis, renamed and hinted (SIL OFL 1.1, in
 `crates/rf-app/assets/fonts`).
 
+## Reference repositories (this branch)
+
+Additional features on the `folder-personal` branch take inspiration from or integrate optionally with these projects:
+
+- [thewhiteninja/ntfstool](https://github.com/thewhiteninja/ntfstool) — NTFS forensics Tier 1 (ADS / `Zone.Identifier` inspector & unblock, USN journal viewer, volume info)
+- [shadijhade/glint](https://github.com/shadijhade/glint) — Time Machine (VSS shadow copies), optional `rg.exe` / `fd.exe` helpers, recursive folder sync plan
+- [DuskXi/SpaceKnife](https://github.com/DuskXi/SpaceKnife) — Disk Analyze live nested treemap & filtering UI concepts
+- [Gadzhovski/TRACE-Forensic-Toolkit](https://github.com/Gadzhovski/TRACE-Forensic-Toolkit) — Hex viewer tab, MACB metadata timeline, quick triage (strings/indicators/extension mismatch), optional `yara.exe`
+- [skyllc-ai/UltraFastFileSearch](https://github.com/skyllc-ai/UltraFastFileSearch) — Search & palette cache config and optional `uffs.exe` MFT search helper
+- [alexpasmantier/television](https://github.com/alexpasmantier/television) — Command Palette channel switcher (`Ctrl+T`), extended fuzzy match syntax (`'exact`, `^pre`, `suf$`, `!not`), optional `tv.exe`
+- [jhspetersson/fselect](https://github.com/jhspetersson/fselect) — Advanced Search `Query (SQL)` mode and optional `fselect.exe` delegation
+- [PierrunoYT/Anything](https://github.com/PierrunoYT/Anything) — Everything-style inline search filter syntax (`ext:`, `size:`, `dm:`, `folder:`, `file:`, `path:`, `|`, `!`)
+- [prash-p/anything](https://github.com/prash-p/anything) — Combined filename + document content search concepts (PDF, Office, OCR, portable index)
+- [alrece/pivotsearch](https://github.com/alrece/pivotsearch) — Offline local full-text document search concepts (DOCX, XLSX, PPTX, EPUB, Markdown, HTML, code)
+- [ltspace/dowse](https://github.com/ltspace/dowse) — Full-text document + screenshot OCR search concepts
+- [adileo/squirreldisk](https://github.com/adileo/squirreldisk) — Multi-ring animated sunburst, treemap UI/UX, and safe cleanup basket concepts
+- [AlexSergey/fresher](https://github.com/AlexSergey/fresher) — Plain-English 4-level danger classification for developer caches & disk cleanup
+- [d2phap/ImageGlass](https://github.com/d2phap/ImageGlass) — Internal Image Viewer layout concepts (bottom metadata bar, thumbnail gallery strip, transform toolbar)
+- [ollm/OpenComic](https://github.com/ollm/OpenComic) — Comic & ebook reader concepts (extended archive/image/FB2 format support, single/double-page/webtoon/RTL reading modes, continue reading, color filters, click-zone navigation)
+- [pkolaczk/fclones](https://github.com/pkolaczk/fclones) — Parallel duplicate-finding pipeline concepts (suffix/tail hashing, SSD/HDD seek-aware thread pool, configurable prefix & read buffer sizes, hash method options)
+- [RazgrizHsu/immich-deduper](https://github.com/RazgrizHsu/immich-deduper) — Photo deduplication concepts (Kept Lock, EXIF richness Smart Select, transitive clustering, quick similarity presets, Search by Image)
+- [Eul45/omni-search](https://github.com/Eul45/omni-search) — Search UX & utility concepts (inline folder scope picker, bulk actions on results, USN incremental refresh hint, command palette utilities)
+- [WinMerge/winmerge](https://github.com/WinMerge/winmerge) — Folder & file differencing concepts (side-by-side/unified text diff, ignore whitespace/EOL/case, binary hex diff, image diff, document diff)
+- [FontDrop!](https://fontdrop.info) — Font viewer tab layout (specimen, character table, font info, variable font controls)
+- [linux-nvme/nvme-cli](https://github.com/linux-nvme/nvme-cli) — Pure-Rust read-only NVMe diagnostics in Drive Health (Identify Controller/Namespace, Error Log, Firmware Slots, Self-Test Log, Temperature Sensors & Power States via Windows `IOCTL_STORAGE_QUERY_PROPERTY`)
+- [morfredus/ant-renamer-qt](https://github.com/morfredus/ant-renamer-qt), [Advanced Renamer](https://www.advancedrenamer.com/user_guide/method_newname), [Rename Master](https://www.joejoesoft.com/cms/showpage.php?cid=108), and [Rename Expert](https://www.rename-expert.com/start.aspx) — Advanced Bulk Rename 4-quadrant UI, 15 stacked renaming methods, tags/meta-variables, profiles, long-path (`\\?\`) support, and persistent Undo
+
 ## Code signing policy
 
 Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
