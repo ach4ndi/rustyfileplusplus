@@ -19,16 +19,19 @@ pub const SEP: &str = "sep";
 pub const GAP: &str = "gap";
 
 /// The left group in the ordinary look, as it always stood.
-/// (the three selection commands, issue 406, and the View menu's switches, issue 405, are off unless asked for, as Undo and Redo)
-pub const DEFAULT: [&str; 30] = [
-    "new", "newfolder", SEP, "cut", "copy", "paste", "rename", "share", "ferry", "delete", "props", "report", "extratools", "edit", "terminal", "terminaladmin", "hidden", "extensions", "dual", "shelf", "refresh",
-    "undo", "redo", "selectall", "selectnone", "invertsel", "selectsame", "compress", "extract", "more",
+/// (the three selection commands, issue 406, and the View menu's switches, issue 405, are off unless asked for, as Undo and Redo; so
+/// is a button for each layout, issue 3562)
+pub const DEFAULT: [&str; 38] = [
+    "new", "newfolder", SEP, "cut", "copy", "paste", "rename", "share", "ferry", "rotateleft", "rotateright", "delete", "props", "report", "extratools", "edit", "terminal", "terminaladmin", "hidden", "extensions", "dual", "shelf", "refresh",
+    "undo", "redo", "selectall", "selectnone", "invertsel", "selectsame", "compress", "extract",
+    "viewdetails", "viewlist", "viewcards", "viewgrid", "viewphotos", "viewcolumns", "more",
 ];
 
 /// The left group in the Windows File Explorer look (Sort and View stand in it there, Properties at its end).
-pub const DEFAULT_EXPLORER: [&str; 33] = [
-    "new", "newfolder", SEP, "cut", "copy", "paste", "rename", "share", "ferry", "delete", "edit", "terminal", "terminaladmin", "hidden", "extensions", "dual", "shelf", "refresh", "undo",
-    "redo", "selectall", "selectnone", "invertsel", "selectsame", "compress", "extract", SEP, "sort", "view", "more", "props", "report", "extratools",
+pub const DEFAULT_EXPLORER: [&str; 41] = [
+    "new", "newfolder", SEP, "cut", "copy", "paste", "rename", "share", "ferry", "rotateleft", "rotateright", "delete", "edit", "terminal", "terminaladmin", "hidden", "extensions", "dual", "shelf", "refresh", "undo",
+    "redo", "selectall", "selectnone", "invertsel", "selectsame", "compress", "extract",
+    "viewdetails", "viewlist", "viewcards", "viewgrid", "viewphotos", "viewcolumns", SEP, "sort", "view", "more", "props", "report", "extratools",
 ];
 
 fn default_of(explorer: bool) -> &'static [&'static str] {

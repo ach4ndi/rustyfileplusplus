@@ -3,9 +3,9 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::folderanalyze::glint_tools::{TimeMachineConfig, VssShadow};
 use rf_core::format;
 use rf_win::folderanalyze::time_machine::{self as win_tm, SnapshotItem, SnapshotItemStatus};
@@ -187,7 +187,7 @@ pub fn render_time_machine<V: 'static>(
                         .hover(|s| s.bg(p.hover))
                         .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                             use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                            use gpui_kit::assets::IconName as L;
+                            use rf_ui::IconName as L;
                             let nm = it_name.clone();
                             let items = vec![
                                 Item::action("Copy Name", MenuIcon::Lucide(L::Copy), move |_, cx| {
@@ -234,9 +234,7 @@ pub fn render_time_machine<V: 'static>(
                     .border_color(p.divider)
                     .child(left)
                     .child(
-                        gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll_left)
-                            .id("tm-snaps-scroll")
-                            .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                        rf_ui::scrollbar::Scrollbar::vertical("tm-snaps-scroll", &state.scroll_left, rf_ui::scrollbar::ScrollbarMode::Always),
                     ),
             )
             .child(
@@ -248,9 +246,7 @@ pub fn render_time_machine<V: 'static>(
                     .overflow_hidden()
                     .child(right)
                     .child(
-                        gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll_right)
-                            .id("tm-items-scroll")
-                            .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                        rf_ui::scrollbar::Scrollbar::vertical("tm-items-scroll", &state.scroll_right, rf_ui::scrollbar::ScrollbarMode::Always),
                     ),
             )
             .into_any_element()

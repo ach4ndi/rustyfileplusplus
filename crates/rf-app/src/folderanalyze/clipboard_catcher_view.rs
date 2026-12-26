@@ -7,10 +7,10 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::input::{Input, InputState};
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::folderanalyze::clipboard_catcher::{
     self, ClipKind, ClipboardEntry, ClipboardPrefs, PasteSpecialPrefs, TextTransform,
 };
@@ -270,7 +270,7 @@ pub fn render_clipboard_catcher<V: 'static>(
         .child(enable_chip)
         .child(div().w(px(1.)).h(px(14.)).bg(p.divider).mx_0p5())
         .when_some(state.search_input.clone(), |d, inp| {
-            d.child(div().w(px(200.)).child(Input::new(&inp).cleanable(true)))
+            d.child(div().w(px(200.)).child(crate::text_menu::input(&inp)))
         })
         .child(chip("cc-f-all", "All", ClipFilter::All, cx))
         .child(chip("cc-f-txt", "Text", ClipFilter::Text, cx))
@@ -607,7 +607,7 @@ pub fn render_clipboard_catcher<V: 'static>(
                 .hover(|s| s.bg(p.hover))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                     use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                    use gpui_kit::assets::IconName as L;
+                    use rf_ui::IconName as L;
                     let cp = ctx_text.clone();
                     let w1 = weak_cc.clone();
                     let w2 = weak_cc.clone();
@@ -754,9 +754,7 @@ pub fn render_clipboard_catcher<V: 'static>(
         .overflow_hidden()
         .child(list)
         .child(
-            gpui_kit::component::scroll::Scrollbar::vertical(&state.list_scroll)
-                .id("cc-list-scroll")
-                .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+            rf_ui::scrollbar::Scrollbar::vertical("cc-list-scroll", &state.list_scroll, rf_ui::scrollbar::ScrollbarMode::Always),
         );
 
     let right_pane = if state.prefs.show_preview_pane {
@@ -820,9 +818,7 @@ pub fn render_clipboard_catcher<V: 'static>(
                             .child(shown),
                     )
                     .child(
-                        gpui_kit::component::scroll::Scrollbar::vertical(&state.preview_scroll)
-                            .id("cc-prev-scroll")
-                            .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                        rf_ui::scrollbar::Scrollbar::vertical("cc-prev-scroll", &state.preview_scroll, rf_ui::scrollbar::ScrollbarMode::Always),
                     )
                     .into_any_element()
             };
@@ -901,7 +897,7 @@ pub fn render_clipboard_catcher<V: 'static>(
                             .border_t_1()
                             .border_color(p.divider)
                             .child(div().text_xs().text_color(p.text_secondary).child("Tags:"))
-                            .child(div().flex_1().child(Input::new(&tinp).cleanable(true))),
+                            .child(div().flex_1().child(crate::text_menu::input(&tinp))),
                     )
                 })
                 .into_any_element()

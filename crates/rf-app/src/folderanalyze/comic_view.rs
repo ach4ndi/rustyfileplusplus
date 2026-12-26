@@ -6,9 +6,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::folderanalyze::media_config::{
     ComicBookmarksStore, ComicFilter, ComicFitMode, ComicLayoutMode, ComicViewerConfig,
     ReadingDirection, ReadingProgress, ReadingProgressStore, is_comic_file, is_image_file,
@@ -760,9 +760,7 @@ pub fn render_comic_view<V: 'static>(
                 .overflow_hidden()
                 .when_some(sidebar, |d, sb| d.child(sb))
                 .child(div().relative().flex_1().min_w_0().min_h_0().h_full().overflow_hidden().child(viewer).child(
-                    gpui_kit::component::scroll::Scrollbar::vertical(&state.stage_scroll)
-                        .id("cv-stage-scroll")
-                        .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                    rf_ui::scrollbar::Scrollbar::vertical("cv-stage-scroll", &state.stage_scroll, rf_ui::scrollbar::ScrollbarMode::Always),
                 )),
         )
         .into_any_element()

@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use futures::channel::oneshot;
-use gpui_kit::assets::IconName as L;
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use gpui::*;
 use rf_win::fileops::Transfer;
 
 use crate::fluent_menu::{Item, MenuIcon};
@@ -321,7 +321,7 @@ pub(crate) fn menu_items(me: WeakEntity<FolderView>, _dir: &Path) -> Vec<Item> {
         // Group 3: Links
         Item::action("Paste As Shortcut(s)", icon(L::ExternalLink), act(me.clone(), |v, w, cx| v.paste_shortcuts(w, cx)))
             .enabled(has_files),
-        Item::action("Paste As Hard Link(s)", icon(L::Link2), act(me.clone(), |v, _, cx| {
+        Item::action("Paste As Hard Link(s)", icon(L::Link), act(me.clone(), |v, _, cx| {
             run_files_op(v, cx, "paste_hardlink", |paths, dir| {
                 for src in paths {
                     if src.is_file() {
@@ -352,7 +352,7 @@ pub(crate) fn menu_items(me: WeakEntity<FolderView>, _dir: &Path) -> Vec<Item> {
             });
         }))
         .enabled(has_files),
-        Item::action("Paste As Junction(s)", icon(L::FolderSymlink), act(me.clone(), |v, _, cx| {
+        Item::action("Paste As Junction(s)", icon(L::FolderSync), act(me.clone(), |v, _, cx| {
             run_files_op(v, cx, "paste_junction", |paths, dir| {
                 for src in paths {
                     if src.is_dir() {

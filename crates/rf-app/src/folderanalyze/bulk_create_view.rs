@@ -3,10 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::input::{Input, InputState};
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 
 use crate::theme::{self, Palette};
 
@@ -222,7 +222,7 @@ pub fn render_bulk_create<V: 'static>(
                     .border_color(p.divider)
                     .bg(p.pressed)
                     .child(gutter)
-                    .child(div().flex_1().min_w_0().child(Input::new(&inp))),
+                    .child(div().flex_1().min_w_0().child(crate::text_menu::input(&inp))),
             )
         })
         .child(
@@ -238,9 +238,7 @@ pub fn render_bulk_create<V: 'static>(
         .when_some(state.notice.clone(), |d, n| d.child(div().text_xs().text_color(p.accent).child(n)))
         .child(
             div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(preview).child(
-                gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll)
-                    .id("bc-prev-scroll")
-                    .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                rf_ui::scrollbar::Scrollbar::vertical("bc-prev-scroll", &state.scroll, rf_ui::scrollbar::ScrollbarMode::Always),
             ),
         )
         .into_any_element()

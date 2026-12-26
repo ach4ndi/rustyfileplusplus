@@ -2,9 +2,9 @@
 //! Sub-tabs: `General` | `Attributes` | `Error Log` | `Temperature Log` | `Advanced`.
 //! Uses `rf_win::folderanalyze::health` (zero-access handle, read-only, no admin required).
 
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::format;
 use rf_win::folderanalyze::health::DriveHealthReport;
 
@@ -586,9 +586,7 @@ pub fn render_health<V: 'static>(
         .child(sub_bar)
         .child(
             div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(body).child(
-                gpui_kit::component::scroll::Scrollbar::vertical(&health_scroll)
-                    .id("fa-health-scroll")
-                    .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                rf_ui::scrollbar::Scrollbar::vertical("fa-health-scroll", &health_scroll, rf_ui::scrollbar::ScrollbarMode::Always),
             ),
         )
         .into_any_element()

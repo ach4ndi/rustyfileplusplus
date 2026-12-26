@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::input::{Input, InputState};
+use rf_ui::scrollbar::{Scrollbar, ScrollbarMode};
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::folderanalyze::split_combine::{SplitCombineConfig, part_number};
 use rf_core::format;
 use rf_win::folderanalyze::split_combine as win_sc;
@@ -348,7 +348,7 @@ pub fn render_split_combine<V: 'static>(
                             .gap_2()
                             .items_center()
                             .child(div().text_xs().text_color(p.text_secondary).child("Split prefix:"))
-                            .child(div().w(px(200.)).child(Input::new(&inp)))
+                            .child(div().w(px(200.)).child(crate::text_menu::input(&inp)))
                             .child(div().text_xs().text_color(p.text_tertiary).child(format!("Preview: {first_preview} ({est_parts} part(s))"))),
                     )
                 })
@@ -424,7 +424,7 @@ pub fn render_split_combine<V: 'static>(
                             .gap_2()
                             .items_center()
                             .child(div().text_xs().text_color(p.text_secondary).child("Prefix to strip:"))
-                            .child(div().w(px(180.)).child(Input::new(&inp)))
+                            .child(div().w(px(180.)).child(crate::text_menu::input(&inp)))
                             .child(
                                 h_flex()
                                     .id("sc-rmp")
@@ -447,7 +447,7 @@ pub fn render_split_combine<V: 'static>(
                         .child(div().text_xs().text_color(if state.delete_after { p.accent } else { p.text_tertiary }).child(if state.delete_after { "☑" } else { "☐" }))
                         .child(div().text_xs().text_color(p.text).child("Delete part files after combining")),
                 )
-                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(Scrollbar::vertical(&parts_scroll).id("sc-parts-scroll").mode(ScrollbarMode::Always)))
+                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(rf_ui::scrollbar::Scrollbar::vertical("sc-parts-scroll", &parts_scroll, ScrollbarMode::Always)))
                 .child(
                     h_flex()
                         .gap_2()

@@ -9,6 +9,9 @@
 //!   until it is put back (the times start again then, so nothing vanishes the moment it is let go).
 //! * THE TIMES (design, "My calls"): volume and brightness 1.5 s after the last change, the other phase-1 alerts 3 s.
 
+pub mod notice;
+pub mod pipe;
+
 /// Something HyperIsland shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Activity {
@@ -32,6 +35,8 @@ pub enum Activity {
     Transfer { title: String, fraction: Option<f32>, state: TransferState },
     /// A lock key was pressed: whether its lock is on now.
     LockKey { key: LockKey, on: bool },
+    /// All add-ons share one place, so a burst never fills the island.
+    AddOn(notice::Notice),
 }
 
 /// The keys that lock something. (Insert has none: Windows keeps no overwrite state of its own, each program has its own.)
@@ -84,6 +89,7 @@ pub enum Kind {
     Music,
     Transfer,
     LockKey,
+    AddOn,
 }
 
 impl Activity {
@@ -98,6 +104,14 @@ impl Activity {
             Activity::Music { .. } => Kind::Music,
             Activity::Transfer { .. } => Kind::Transfer,
             Activity::LockKey { .. } => Kind::LockKey,
+            Activity::AddOn(_) => Kind::AddOn,
+        }
+    }
+
+    fn lifetime(&self) -> u64 {
+        match self {
+            Activity::AddOn(n) => n.ms,
+            _ => duration_ms(self.kind()),
         }
     }
 }
@@ -109,6 +123,7 @@ pub fn duration_ms(kind: Kind) -> u64 {
         Kind::Headset | Kind::Power | Kind::Language | Kind::SafeToRemove | Kind::Music => 3000,
         // (a running operation is updated about once a second, each time with its time again: it stays while it runs)
         Kind::Transfer => 3000,
+        Kind::AddOn => 4000,
     }
 }
 
@@ -124,11 +139,18 @@ pub enum Form {
     Expanded,
 }
 
+/// The longest an add-on notice waits for a pointer resting on it. The island never takes the focus, and a pointer that left it
+/// quickly could leave no "pointer out" behind: the notice then stood for ever (the owner, 2026-12-23, a hypersnip "Copied" notice).
+pub const MAX_HOVER_MS: u64 = 30_000;
+
 /// The activities and the form. Newest first.
 #[derive(Debug, Clone, Default)]
 pub struct Island {
     live: Vec<(Activity, u64)>,
     expanded: bool,
+    notice_hovered: bool,
+    /// When the pointer came onto the add-on notice (`notice_hovered`), for `MAX_HOVER_MS`.
+    hover_since: u64,
     /// The user closed it with a double click: the activities stay (and their times run), nothing shows until the next double click
     /// or the next news.
     closed: bool,
@@ -143,9 +165,11 @@ impl Island {
 
     /// `a` happened at `now_ms`: it takes the compact place (replacing one of its kind) and its time starts again.
     pub fn push(&mut self, a: Activity, now_ms: u64) {
+        self.hover_notice(false, now_ms);
         let kind = a.kind();
         self.live.retain(|(x, _)| x.kind() != kind);
-        self.live.insert(0, (a, now_ms + duration_ms(kind)));
+        let until = now_ms + a.lifetime();
+        self.live.insert(0, (a, until));
         self.closed = false;
         self.turns = 0;
     }
@@ -154,8 +178,9 @@ impl Island {
     /// to the front or opening an island the user closed; an activity of a kind not there yet is news, as [`Island::push`].
     pub fn update(&mut self, a: Activity, now_ms: u64) {
         let kind = a.kind();
+        let until = now_ms + a.lifetime();
         match self.live.iter_mut().find(|(x, _)| x.kind() == kind) {
-            Some(slot) => *slot = (a, now_ms + duration_ms(kind)),
+            Some(slot) => *slot = (a, until),
             None => self.push(a, now_ms),
         }
     }
@@ -173,13 +198,52 @@ impl Island {
         }
     }
 
+    /// The checks can finish in either order, even while another activity is in front.
+    pub fn add_notice_action(&mut self, index: usize, action: notice::Action) -> bool {
+        for (a, _) in &mut self.live {
+            if let Activity::AddOn(n) = a {
+                n.actions.insert(index.min(n.actions.len()), action);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Only the notice under the pointer gets more time. Other activities keep their deadlines.
+    pub fn hover_notice(&mut self, over: bool, now_ms: u64) {
+        if over == self.notice_hovered || self.closed {
+            return;
+        }
+        if let Some((Activity::AddOn(n), until)) = self.live.first_mut() && n.v == 2 {
+            self.notice_hovered = over;
+            if over {
+                self.hover_since = now_ms;
+            } else {
+                *until = now_ms + n.ms;
+            }
+        }
+    }
+
+    pub fn dismiss_notice(&mut self, now_ms: u64) {
+        if !self.closed && matches!(self.compact(), Some(Activity::AddOn(_))) {
+            self.collapse(now_ms);
+            self.live.remove(0);
+            self.notice_hovered = false;
+            self.turns = 0;
+        }
+    }
+
     /// Lets the times run to `now_ms`: what is over goes. True when something went. Nothing goes while expanded.
     pub fn tick(&mut self, now_ms: u64) -> bool {
         if self.expanded {
             return false;
         }
+        // (a pointer that left without the window hearing of it must not hold the notice for ever)
+        if self.notice_hovered && now_ms >= self.hover_since.saturating_add(MAX_HOVER_MS) {
+            self.hover_notice(false, now_ms);
+        }
         let before = self.live.len();
-        self.live.retain(|(_, until)| *until > now_ms);
+        self.live.retain(|(a, until)| *until > now_ms || (self.notice_hovered && matches!(a, Activity::AddOn(_))));
         if self.live.is_empty() {
             self.closed = false;
             self.turns = 0;
@@ -217,6 +281,7 @@ impl Island {
         if self.live.is_empty() {
             return;
         }
+        self.hover_notice(false, now_ms);
         self.expanded = false;
         if self.closed {
             self.closed = false;
@@ -232,8 +297,7 @@ impl Island {
             self.live.rotate_left(1);
             self.turns += 1;
         }
-        let kind = self.live[0].0.kind();
-        self.live[0].1 = self.live[0].1.max(now_ms + duration_ms(kind));
+        self.live[0].1 = self.live[0].1.max(now_ms + self.live[0].0.lifetime());
     }
 
     /// The user's click: the compact activity opens and nothing times out until [`Island::collapse`].
@@ -250,18 +314,28 @@ impl Island {
         }
         self.expanded = false;
         for (a, until) in &mut self.live {
-            *until = now_ms + duration_ms(a.kind());
+            *until = now_ms + a.lifetime();
         }
     }
 
     /// When the next activity is over (`None`: nothing will change by itself: empty, or expanded).
     pub fn next_deadline(&self) -> Option<u64> {
-        if self.expanded { None } else { self.live.iter().map(|(_, until)| *until).min() }
+        if self.expanded {
+            return None;
+        }
+        let held = self.notice_hovered.then(|| self.hover_since.saturating_add(MAX_HOVER_MS));
+        self.live.iter().skip(usize::from(self.notice_hovered)).map(|(_, until)| *until).chain(held).min()
+    }
+
+    /// The pointer stands on an add-on notice, which waits for it.
+    pub fn notice_hovered(&self) -> bool {
+        self.notice_hovered
     }
 
     /// Everything goes at once (the switch turned off, the Dock closing).
     pub fn clear(&mut self) {
         self.live.clear();
+        self.notice_hovered = false;
         self.expanded = false;
         self.closed = false;
         self.turns = 0;
@@ -270,7 +344,7 @@ impl Island {
 
 // ---------------------------------------------------------------- sizes
 
-use super::layout::Rect;
+use super::layout::{DockEdge, Rect};
 
 /// The compact island's height, logical px (times the Dock's unit).
 pub const COMPACT_H: f32 = 36.0;
@@ -290,7 +364,7 @@ pub fn compact_width(kind: Kind) -> f32 {
         Kind::Language => 96.0,
         Kind::Headset | Kind::Power | Kind::SafeToRemove => 240.0,
         Kind::Music => 320.0,
-        Kind::Transfer => 300.0,
+        Kind::Transfer | Kind::AddOn => 300.0,
         Kind::LockKey => 180.0,
     }
 }
@@ -312,6 +386,7 @@ pub fn content_width(a: &Activity) -> f32 {
         Activity::Power { percent, low, plugged } => chrome + if *plugged || *low { 92.0 } else { 46.0 } + percent.map_or(0.0, |_| 40.0),
         Activity::SafeToRemove { label, .. } => chrome + 90.0 + letters(label) * 6.5,
         Activity::Music { title, artist, .. } => chrome + letters(title) * 7.5 + letters(artist) * 6.5 + 24.0,
+        Activity::AddOn(n) => chrome + (letters(&n.title) * 7.5).max(letters(&n.app) * 6.5 + n.subtitle.as_deref().map_or(0.0, |s| 10.0 + letters(s) * 6.5)),
         // (running: the title, at most about 22 letters of it, then a level bar and the percent)
         Activity::Transfer { title, state: TransferState::Running, .. } => chrome + letters(title).min(22.0) * 7.5 + 130.0,
         Activity::Transfer { title, state: TransferState::Done, .. } => chrome + 44.0 + letters(title) * 6.5,
@@ -327,7 +402,7 @@ pub fn expanded_height(kind: Kind) -> f32 {
         Kind::Headset | Kind::Power | Kind::Language | Kind::SafeToRemove => 120.0,
         // (the words, the track's bar and the buttons)
         Kind::Music => 160.0,
-        Kind::Transfer => 120.0,
+        Kind::Transfer | Kind::AddOn => 120.0,
     }
 }
 
@@ -362,6 +437,22 @@ pub fn rect_sized(form: Form, kind: Kind, compact_w: f32, anchor: Rect, unit: f3
     Rect::new(left, bottom - h, left + w, bottom)
 }
 
+/// Where a capsule (or the window it moves in) of `size` device px stands beside the middle island of a dock that is not at the bottom:
+/// on the island's side facing the desktop, centred on it, inside the `work` area. Risen from the glass's top as on the bottom edge it
+/// was off the screen on a top dock, and hung over the screen's side on a vertical one.
+pub fn beside_dock(anchor: Rect, work: Rect, edge: DockEdge, unit: f32, (w, h): (i32, i32)) -> Rect {
+    let gap = (GAP * unit).round() as i32;
+    let (w, h) = (w.min(work.width().max(1)), h.min(work.height().max(1)));
+    let (x, y) = (anchor.left + (anchor.width() - w) / 2, anchor.top + (anchor.height() - h) / 2);
+    let (x, y) = match edge {
+        DockEdge::Bottom => (x, anchor.top - gap - h),
+        DockEdge::Top => (x, anchor.bottom + gap),
+        DockEdge::Right => (anchor.left - gap - w, y),
+        DockEdge::Left => (anchor.right + gap, y),
+    };
+    Rect::from_xywh(x.clamp(work.left, (work.right - w).max(work.left)), y.clamp(work.top, (work.bottom - h).max(work.top)), w, h)
+}
+
 /// The monitor HyperIsland shows on: the one that holds the centre of the window in front (the user is looking there), else the
 /// primary one. `monitors` are the monitors that have a Dock. Pure.
 pub fn target_monitor(front: Option<Rect>, monitors: &[Rect], primary: Rect) -> Rect {
@@ -370,12 +461,39 @@ pub fn target_monitor(front: Option<Rect>, monitors: &[Rect], primary: Rect) -> 
     monitors.iter().copied().find(|m| x >= m.left && x < m.right && y >= m.top && y < m.bottom).unwrap_or(primary)
 }
 
+/// Whether an incoming activity should be skipped in full screen (issue 4747): with the switch on,
+/// song-change alerts stay away from full-screen programs (borderless included) while other alerts
+/// still show as before.
+pub fn suppress_in_fullscreen(kind: Kind, full_screen: bool, hide_music_fullscreen: bool) -> bool {
+    full_screen && hide_music_fullscreen && kind == Kind::Music
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn copying(pct: f32) -> Activity {
         Activity::Transfer { title: "Copying 3 items".into(), fraction: Some(pct), state: TransferState::Running }
+    }
+
+    #[test]
+    fn beside_every_edge_the_capsule_is_on_the_screen_and_inside_its_window() {
+        for (edge, glass, work) in [
+            (DockEdge::Top, Rect::new(660, 4, 1260, 76), Rect::new(0, 80, 1920, 1080)),
+            (DockEdge::Left, Rect::new(4, 240, 76, 840), Rect::new(80, 0, 1920, 1080)),
+            (DockEdge::Right, Rect::new(1844, 240, 1916, 840), Rect::new(0, 0, 1840, 1080)),
+        ] {
+            let frame = beside_dock(glass, work, edge, 1.0, (648, 480));
+            let capsule = beside_dock(glass, work, edge, 1.0, (220, 36));
+            assert!(work.covers(&frame), "{edge:?}: {frame:?}");
+            assert!(frame.covers(&capsule), "{edge:?}: {capsule:?} in {frame:?}");
+            let gap = match edge {
+                DockEdge::Top => capsule.top - glass.bottom,
+                DockEdge::Left => capsule.left - glass.right,
+                _ => glass.left - capsule.right,
+            };
+            assert_eq!(gap, GAP as i32, "{edge:?}");
+        }
     }
 
     #[test]
@@ -592,5 +710,25 @@ mod tests {
         let a = rect_for(Form::Compact, Some(Kind::Volume), mid, 1.0, false);
         let b = rect_for(Form::CompactAndMinimal, Some(Kind::Volume), mid, 1.0, false);
         assert_eq!(b.width(), a.width() + 8 + 36);
+    }
+
+    #[test]
+    fn music_alerts_can_be_suppressed_in_full_screen_without_hiding_other_alerts() {
+        assert!(suppress_in_fullscreen(Kind::Music, true, true));
+        assert!(!suppress_in_fullscreen(Kind::Music, false, true));
+        assert!(!suppress_in_fullscreen(Kind::Music, true, false));
+        for kind in [
+            Kind::Volume,
+            Kind::Brightness,
+            Kind::Headset,
+            Kind::Power,
+            Kind::Language,
+            Kind::SafeToRemove,
+            Kind::Transfer,
+            Kind::LockKey,
+            Kind::AddOn,
+        ] {
+            assert!(!suppress_in_fullscreen(kind, true, true), "{kind:?} still shows in full screen");
+        }
     }
 }

@@ -3,9 +3,9 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 
 use crate::theme::{self, Palette};
 
@@ -149,7 +149,7 @@ pub fn render_timeline<V: 'static>(
                 .hover(|s| s.bg(p.hover))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                     use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                    use gpui_kit::assets::IconName as L;
+                    use rf_ui::IconName as L;
                     let p_open = PathBuf::from(&ev_path);
                     let p_tab = PathBuf::from(&ev_path);
                     let p_cp = ev_path.clone();
@@ -187,9 +187,7 @@ pub fn render_timeline<V: 'static>(
                 .overflow_hidden()
                 .child(list)
                 .child(
-                    gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll)
-                        .id("tl-scroll")
-                        .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                    rf_ui::scrollbar::Scrollbar::vertical("tl-scroll", &state.scroll, rf_ui::scrollbar::ScrollbarMode::Always),
                 ),
         )
         .into_any_element()

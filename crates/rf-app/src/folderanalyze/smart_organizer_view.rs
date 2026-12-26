@@ -8,10 +8,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::scrollbar::{Scrollbar, ScrollbarMode};
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::folderanalyze::smart_organizer::{OrganizeMode, SmartOrganizerConfig};
 use rf_core::format;
 use rf_win::folderanalyze::smart_organizer as win_org;
@@ -362,7 +362,7 @@ pub fn render_smart_organizer<V: 'static>(
                         .child(btn("so-cl", "Clear", false).on_click(cx.listener(move |v, _, _, cx| cb_cl(v, cx))))
                         .child(btn("so-sc", "Scan Files →", true).on_click(cx.listener(move |v, _, _, cx| cb_sc(v, cx)))),
                 )
-                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(Scrollbar::vertical(&fl_scroll).id("so-fl-scroll").mode(ScrollbarMode::Always)))
+                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(rf_ui::scrollbar::Scrollbar::vertical("so-fl-scroll", &fl_scroll, ScrollbarMode::Always)))
                 .into_any_element()
         }
         OrgStep::Analyze | OrgStep::Review => {
@@ -416,7 +416,7 @@ pub fn render_smart_organizer<V: 'static>(
                                     .on_click(cx.listener(move |v, _, _, cx| cb_ti(v, idx, cx)))
                                     .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                                         use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                                        use gpui_kit::assets::IconName as L;
+                                        use rf_ui::IconName as L;
                                         let p_open = it_src.clone();
                                         let p_tab = it_src.clone();
                                         let p_cp = it_src.display().to_string();
@@ -506,7 +506,7 @@ pub fn render_smart_organizer<V: 'static>(
                         .child(div().text_xs().text_color(p.text_secondary).child(format!("{approved_cnt} / {} approved", state.items.len())))
                         .child(btn("so-ap", "Apply Changes →", state.step == OrgStep::Review && approved_cnt > 0).on_click(cx.listener(move |v, _, _, cx| cb_ap(v, cx)))),
                 )
-                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(tree_el).child(Scrollbar::vertical(&tree_scroll).id("so-tree-scroll").mode(ScrollbarMode::Always)))
+                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(tree_el).child(rf_ui::scrollbar::Scrollbar::vertical("so-tree-scroll", &tree_scroll, ScrollbarMode::Always)))
                 .into_any_element()
         }
         OrgStep::Apply => {
@@ -536,7 +536,7 @@ pub fn render_smart_organizer<V: 'static>(
                     );
                 }
             }
-            div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(rows).child(Scrollbar::vertical(&res_scroll).id("so-res-scroll").mode(ScrollbarMode::Always)).into_any_element()
+            div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(rows).child(rf_ui::scrollbar::Scrollbar::vertical("so-res-scroll", &res_scroll, ScrollbarMode::Always)).into_any_element()
         }
     };
 

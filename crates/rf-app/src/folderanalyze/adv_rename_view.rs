@@ -4,11 +4,11 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::input::{Input, InputState};
+use rf_ui::scrollbar::{Scrollbar, ScrollbarMode};
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::folderanalyze::adv_rename::{
     ActionStep, BatchMode, DeleteMode, META_VARS, MatchPos, RandomMethod, RenameAction, RenameProfile, TagContext, UndoBatch, UndoEntry, apply_pipeline, check_conflicts, long_path,
 };
@@ -839,9 +839,7 @@ pub fn render_adv_rename<V: 'static>(
         .child(table_hdr)
         .child(
             div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(table_rows).child(
-                Scrollbar::vertical(&state.table_scroll)
-                    .id("ar-preview-scroll")
-                    .mode(ScrollbarMode::Always),
+                rf_ui::scrollbar::Scrollbar::vertical("ar-preview-scroll", &state.table_scroll, ScrollbarMode::Always),
             ),
         );
 
@@ -917,7 +915,7 @@ pub fn render_adv_rename<V: 'static>(
                         .hover(|s| s.bg(p.hover))
                         .on_click(cx.listener(move |_, _, window, cx| {
                             use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                            use gpui_kit::assets::IconName as L;
+                            use rf_ui::IconName as L;
                             let mk = |label: &'static str, key: &'static str, icon: L| {
                                 let w = weak.clone();
                                 let cb_i = cb.clone();
@@ -940,22 +938,22 @@ pub fn render_adv_rename<V: 'static>(
                                 mk("Change Extension", "ChangeExt", L::Copy),
                                 Item::Separator,
                                 mk("Replace / Regex", "Replace", L::GitCompareArrows),
-                                mk("List Replace", "ListReplace", L::Database),
+                                mk("List Replace", "ListReplace", L::HardDrive),
                                 mk("Add / Insert", "Add", L::FolderPlus),
                                 mk("Move Part", "MovePart", L::Activity),
                                 mk("Swap", "Swap", L::GitCompareArrows),
                                 Item::Separator,
                                 mk("Remove / Crop", "Remove", L::Scissors),
                                 mk("Remove Pattern", "RemovePattern", L::Trash),
-                                mk("Trim", "Trim", L::FolderMinus),
+                                mk("Trim", "Trim", L::Folder),
                                 Item::Separator,
                                 mk("Renumber", "Renumber", L::Hash),
                                 mk("Random", "Random", L::ShieldAlert),
-                                mk("Capture <Temp>", "CaptureTemp", L::Clipboard),
+                                mk("Capture <Temp>", "CaptureTemp", L::ClipboardCopy),
                                 Item::Separator,
                                 mk("Use Date & Time", "DateTime", L::CalendarClock),
                                 mk("Use MP3 / ID3 Tag", "Mp3Tag", L::Clock),
-                                mk("Use EXIF Info", "ExifInfo", L::HeartPulse),
+                                mk("Use EXIF Info", "ExifInfo", L::Activity),
                                 mk("Use EPUB Info", "EpubInfo", L::FileText),
                             ];
                             fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
@@ -1000,9 +998,9 @@ pub fn render_adv_rename<V: 'static>(
         let right_controls: AnyElement = match &st.action {
             RenameAction::Renumber { num_type, step, pad, sep_folders, sep_filetypes, replace_whole, .. } => v_flex()
                 .gap_1p5()
-                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(80.)).text_xs().text_color(p.text_secondary).child("Prefix:")).child(div().flex_1().child(Input::new(&a)))))
-                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(80.)).text_xs().text_color(p.text_secondary).child("Suffix:")).child(div().flex_1().child(Input::new(&b)))))
-                .when_some(state.input_c.clone(), |d, c| d.child(h_flex().gap_2().items_center().child(div().w(px(80.)).text_xs().text_color(p.text_secondary).child("Initial val:")).child(div().w(px(100.)).child(Input::new(&c)))))
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(80.)).text_xs().text_color(p.text_secondary).child("Prefix:")).child(div().flex_1().child(crate::text_menu::input(&a)))))
+                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(80.)).text_xs().text_color(p.text_secondary).child("Suffix:")).child(div().flex_1().child(crate::text_menu::input(&b)))))
+                .when_some(state.input_c.clone(), |d, c| d.child(h_flex().gap_2().items_center().child(div().w(px(80.)).text_xs().text_color(p.text_secondary).child("Initial val:")).child(div().w(px(100.)).child(crate::text_menu::input(&c)))))
                 .child(
                     h_flex()
                         .gap_1p5()
@@ -1081,8 +1079,8 @@ pub fn render_adv_rename<V: 'static>(
                 .into_any_element(),
             RenameAction::Replace { case_sensitive, regex, all, target, wildcards, position, .. } => v_flex()
                 .gap_1p5()
-                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Search for:")).child(div().flex_1().child(Input::new(&a)))))
-                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Replace by:")).child(div().flex_1().child(Input::new(&b)))))
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Search for:")).child(div().flex_1().child(crate::text_menu::input(&a)))))
+                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Replace by:")).child(div().flex_1().child(crate::text_menu::input(&b)))))
                 .child(
                     h_flex()
                         .gap_1p5()
@@ -1115,7 +1113,7 @@ pub fn render_adv_rename<V: 'static>(
                 .into_any_element(),
             RenameAction::NewName { keep_ext, .. } => v_flex()
                 .gap_1p5()
-                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Template:")).child(div().flex_1().child(Input::new(&a)))))
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Template:")).child(div().flex_1().child(crate::text_menu::input(&a)))))
                 .child(btn("ar-nn-ke", format!("[{}] Keep extension", if *keep_ext { "✓" } else { " " }), *keep_ext, Box::new(move |s| {
                     if let Some(ActionStep { action: RenameAction::NewName { keep_ext, .. }, .. }) = s.steps.get_mut(sel_idx) { *keep_ext = !*keep_ext; }
                 }), cx))
@@ -1123,10 +1121,10 @@ pub fn render_adv_rename<V: 'static>(
                 .into_any_element(),
             RenameAction::Remove { backwards, crop, target, mode, .. } => v_flex()
                 .gap_1p5()
-                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child(if *mode == DeleteMode::FromPosition { "Position:" } else { "Offset:" })).child(div().flex_1().child(Input::new(&a)))))
-                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Count:")).child(div().flex_1().child(Input::new(&b)))))
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child(if *mode == DeleteMode::FromPosition { "Position:" } else { "Offset:" })).child(div().flex_1().child(crate::text_menu::input(&a)))))
+                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Count:")).child(div().flex_1().child(crate::text_menu::input(&b)))))
                 .when(*mode != DeleteMode::FromPosition, |d| {
-                    d.when_some(state.input_c.clone(), |d2, c| d2.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("String:")).child(div().flex_1().child(Input::new(&c)))))
+                    d.when_some(state.input_c.clone(), |d2, c| d2.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("String:")).child(div().flex_1().child(crate::text_menu::input(&c)))))
                 })
                 .child(
                     h_flex().gap_1p5().flex_wrap()
@@ -1148,7 +1146,7 @@ pub fn render_adv_rename<V: 'static>(
                 .into_any_element(),
             RenameAction::RemovePattern { case_sensitive, all, target, .. } => v_flex()
                 .gap_1p5()
-                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Pattern:")).child(div().flex_1().child(Input::new(&a)))))
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Pattern:")).child(div().flex_1().child(crate::text_menu::input(&a)))))
                 .child(
                     h_flex().gap_1p5().flex_wrap()
                         .child(btn("ar-rp-cs", format!("[{}] Case sensitive", if *case_sensitive { "✓" } else { " " }), *case_sensitive, Box::new(move |s| {
@@ -1165,8 +1163,8 @@ pub fn render_adv_rename<V: 'static>(
                 .into_any_element(),
             RenameAction::Add { backwards, target, .. } => v_flex()
                 .gap_1p5()
-                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Insert text:")).child(div().flex_1().child(Input::new(&a)))))
-                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("At position:")).child(div().flex_1().child(Input::new(&b)))))
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Insert text:")).child(div().flex_1().child(crate::text_menu::input(&a)))))
+                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("At position:")).child(div().flex_1().child(crate::text_menu::input(&b)))))
                 .child(
                     h_flex().gap_1p5().flex_wrap()
                         .child(btn("ar-ad-bk", format!("[{}] From end", if *backwards { "✓" } else { " " }), *backwards, Box::new(move |s| {
@@ -1180,16 +1178,16 @@ pub fn render_adv_rename<V: 'static>(
                 .into_any_element(),
             RenameAction::MovePart { backwards, .. } => v_flex()
                 .gap_1p5()
-                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("From pos:")).child(div().flex_1().child(Input::new(&a)))))
-                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Count:")).child(div().flex_1().child(Input::new(&b)))))
-                .when_some(state.input_c.clone(), |d, c| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("To pos:")).child(div().flex_1().child(Input::new(&c)))))
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("From pos:")).child(div().flex_1().child(crate::text_menu::input(&a)))))
+                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Count:")).child(div().flex_1().child(crate::text_menu::input(&b)))))
+                .when_some(state.input_c.clone(), |d, c| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("To pos:")).child(div().flex_1().child(crate::text_menu::input(&c)))))
                 .child(btn("ar-mv-bk", format!("[{}] From end", if *backwards { "✓" } else { " " }), *backwards, Box::new(move |s| {
                     if let Some(ActionStep { action: RenameAction::MovePart { backwards, .. }, .. }) = s.steps.get_mut(sel_idx) { *backwards = !*backwards; }
                 }), cx))
                 .into_any_element(),
             RenameAction::FromList { keep_ext, lines } => v_flex()
                 .gap_1p5()
-                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Names list:")).child(div().flex_1().child(Input::new(&a)))))
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Names list:")).child(div().flex_1().child(crate::text_menu::input(&a)))))
                 .child(
                     h_flex().gap_1p5().flex_wrap().items_center()
                         .child(btn("ar-fl-ke", format!("[{}] Keep extension", if *keep_ext { "✓" } else { " " }), *keep_ext, Box::new(move |s| {
@@ -1200,7 +1198,7 @@ pub fn render_adv_rename<V: 'static>(
                 .into_any_element(),
             RenameAction::ListReplace { case_sensitive, target, pairs, repair_utf8 } => v_flex()
                 .gap_1p5()
-                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("old=new; ...:")).child(div().flex_1().child(Input::new(&a)))))
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("old=new; ...:")).child(div().flex_1().child(crate::text_menu::input(&a)))))
                 .when(!pairs.is_empty(), |d| {
                     let mut tbl = v_flex().id("ar-lr-tbl").rounded(theme::RADIUS_SM).border_1().border_color(p.divider).bg(p.window_bg).max_h(px(92.)).overflow_hidden().overflow_y_scroll();
                     tbl = tbl.child(
@@ -1249,7 +1247,7 @@ pub fn render_adv_rename<V: 'static>(
                 .into_any_element(),
             RenameAction::Trim { collapse_spaces, target, .. } => v_flex()
                 .gap_1p5()
-                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Trim chars:")).child(div().flex_1().child(Input::new(&a)))))
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Trim chars:")).child(div().flex_1().child(crate::text_menu::input(&a)))))
                 .child(
                     h_flex().gap_1p5().flex_wrap()
                         .child(btn("ar-tr-cs", format!("[{}] Collapse spaces", if *collapse_spaces { "✓" } else { " " }), *collapse_spaces, Box::new(move |s| {
@@ -1262,14 +1260,14 @@ pub fn render_adv_rename<V: 'static>(
                 .into_any_element(),
             RenameAction::Swap { last, .. } => v_flex()
                 .gap_1p5()
-                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Separator:")).child(div().flex_1().child(Input::new(&a)))))
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Separator:")).child(div().flex_1().child(crate::text_menu::input(&a)))))
                 .child(btn("ar-sw-ls", format!("[{}] Use last occurrence", if *last { "✓" } else { " " }), *last, Box::new(move |s| {
                     if let Some(ActionStep { action: RenameAction::Swap { last, .. }, .. }) = s.steps.get_mut(sel_idx) { *last = !*last; }
                 }), cx))
                 .into_any_element(),
             RenameAction::ChangeExt { .. } => v_flex()
                 .gap_1p5()
-                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("New ext:")).child(div().flex_1().child(Input::new(&a)))))
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("New ext:")).child(div().flex_1().child(crate::text_menu::input(&a)))))
                 .child(div().text_xs().text_color(p.text_tertiary).child("Leave empty to strip extension (no leading dot needed)."))
                 .into_any_element(),
             RenameAction::Random { digits_only, keep_ext, method, use_digits, use_lower, use_upper, exclude_lookalikes, .. } => v_flex()
@@ -1284,7 +1282,7 @@ pub fn render_adv_rename<V: 'static>(
                         }), cx)),
                 )
                 .when(*method == RandomMethod::CharSet, |d| {
-                    d.when_some(state.input_a.clone(), |d2, a| d2.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Length:")).child(div().w(px(100.)).child(Input::new(&a)))))
+                    d.when_some(state.input_a.clone(), |d2, a| d2.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Length:")).child(div().w(px(100.)).child(crate::text_menu::input(&a)))))
                         .child(
                             h_flex().gap_1p5().flex_wrap()
                                 .child(btn("ar-rn-dg", format!("[{}] Digits only", if *digits_only { "✓" } else { " " }), *digits_only, Box::new(move |s| {
@@ -1304,13 +1302,13 @@ pub fn render_adv_rename<V: 'static>(
                                 }), cx)),
                         )
                 })
-                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Text before:")).child(div().flex_1().child(Input::new(&b)))))
-                .when_some(state.input_c.clone(), |d, c| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Text after:")).child(div().flex_1().child(Input::new(&c)))))
+                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Text before:")).child(div().flex_1().child(crate::text_menu::input(&b)))))
+                .when_some(state.input_c.clone(), |d, c| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Text after:")).child(div().flex_1().child(crate::text_menu::input(&c)))))
                 .into_any_element(),
             RenameAction::CaptureTemp { backwards, .. } => v_flex()
                 .gap_1p5()
-                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Start pos:")).child(div().flex_1().child(Input::new(&a)))))
-                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Length:")).child(div().flex_1().child(Input::new(&b)))))
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Start pos:")).child(div().flex_1().child(crate::text_menu::input(&a)))))
+                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Length:")).child(div().flex_1().child(crate::text_menu::input(&b)))))
                 .child(btn("ar-ct-bk", format!("[{}] From end", if *backwards { "✓" } else { " " }), *backwards, Box::new(move |s| {
                     if let Some(ActionStep { action: RenameAction::CaptureTemp { backwards, .. }, .. }) = s.steps.get_mut(sel_idx) { *backwards = !*backwards; }
                 }), cx))
@@ -1318,8 +1316,8 @@ pub fn render_adv_rename<V: 'static>(
                 .into_any_element(),
             RenameAction::DateTime { use_created, replace_whole, .. } => v_flex()
                 .gap_1p5()
-                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Mask:")).child(div().flex_1().child(Input::new(&a)))))
-                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Offset (s):")).child(div().w(px(120.)).child(Input::new(&b)))))
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Mask:")).child(div().flex_1().child(crate::text_menu::input(&a)))))
+                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Offset (s):")).child(div().w(px(120.)).child(crate::text_menu::input(&b)))))
                 .child(
                     h_flex().gap_1p5().flex_wrap()
                         .child(btn("ar-dt-src", if *use_created { "Date: Creation".into() } else { "Date: Modified".into() }, *use_created, Box::new(move |s| {
@@ -1349,7 +1347,7 @@ pub fn render_adv_rename<V: 'static>(
                 .into_any_element(),
             RenameAction::Mp3Tag { pad_track, keep_ext, .. } => v_flex()
                 .gap_1p5()
-                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Mask:")).child(div().flex_1().child(Input::new(&a)))))
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Mask:")).child(div().flex_1().child(crate::text_menu::input(&a)))))
                 .child(
                     h_flex().gap_1p5().flex_wrap()
                         .child(btn("ar-mp-pt", format!("[{}] Two-digit track#", if *pad_track { "✓" } else { " " }), *pad_track, Box::new(move |s| {
@@ -1363,8 +1361,8 @@ pub fn render_adv_rename<V: 'static>(
                 .into_any_element(),
             RenameAction::ExifInfo { keep_ext, .. } => v_flex()
                 .gap_1p5()
-                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Mask:")).child(div().flex_1().child(Input::new(&a)))))
-                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Offset (s):")).child(div().w(px(120.)).child(Input::new(&b)))))
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Mask:")).child(div().flex_1().child(crate::text_menu::input(&a)))))
+                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Offset (s):")).child(div().w(px(120.)).child(crate::text_menu::input(&b)))))
                 .child(
                     h_flex().gap_1().flex_wrap().items_center()
                         .child(btn("ar-ex-ke", format!("[{}] Keep extension", if *keep_ext { "✓" } else { " " }), *keep_ext, Box::new(move |s| {
@@ -1384,7 +1382,7 @@ pub fn render_adv_rename<V: 'static>(
                 .into_any_element(),
             RenameAction::EpubInfo { keep_ext, .. } => v_flex()
                 .gap_1p5()
-                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Mask:")).child(div().flex_1().child(Input::new(&a)))))
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Mask:")).child(div().flex_1().child(crate::text_menu::input(&a)))))
                 .child(btn("ar-ep-ke", format!("[{}] Keep extension", if *keep_ext { "✓" } else { " " }), *keep_ext, Box::new(move |s| {
                     if let Some(ActionStep { action: RenameAction::EpubInfo { keep_ext, .. }, .. }) = s.steps.get_mut(sel_idx) { *keep_ext = !*keep_ext; }
                 }), cx))

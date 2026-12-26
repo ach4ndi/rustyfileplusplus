@@ -1,7 +1,7 @@
 //! Multi-ring interactive Sunburst chart geometry, color shading, easing, and
 //! polar hit-testing inspired by `adileo/squirreldisk`.
 
-use gpui_kit::{Hsla, hsla};
+use gpui::{Hsla, hsla};
 use rf_win::diskusage::{DiskTree, Metric};
 
 #[derive(Clone, Debug)]

@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 
 use crate::theme::{self, Palette};
 
@@ -495,7 +495,7 @@ pub fn render_git_view<V: 'static>(
                 .on_click(cx.listener(move |v, _, _, cx| cb(v, i, cx)))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                     use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                    use gpui_kit::assets::IconName as L;
+                    use rf_ui::IconName as L;
                     let s1 = sha_cp.clone();
                     let s2 = subj_cp.clone();
                     let items = vec![
@@ -556,7 +556,7 @@ pub fn render_git_view<V: 'static>(
                 .on_click(cx.listener(move |v, _, _, cx| cb(v, i, cx)))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                     use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                    use gpui_kit::assets::IconName as L;
+                    use rf_ui::IconName as L;
                     let p_tab = f_full.clone();
                     let p_cp = f_rel.clone();
                     let items = vec![
@@ -596,9 +596,7 @@ pub fn render_git_view<V: 'static>(
                 .overflow_hidden()
                 .child(top_list)
                 .child(
-                    gpui_kit::component::scroll::Scrollbar::vertical(&state.top_scroll)
-                        .id("gl-commits-scroll")
-                        .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                    rf_ui::scrollbar::Scrollbar::vertical("gl-commits-scroll", &state.top_scroll, rf_ui::scrollbar::ScrollbarMode::Always),
                 ),
         )
         .child(
@@ -620,9 +618,7 @@ pub fn render_git_view<V: 'static>(
                         .overflow_hidden()
                         .child(diff_pane)
                         .child(
-                            gpui_kit::component::scroll::Scrollbar::vertical(&state.diff_scroll)
-                                .id("gl-diff-scroll")
-                                .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                            rf_ui::scrollbar::Scrollbar::vertical("gl-diff-scroll", &state.diff_scroll, rf_ui::scrollbar::ScrollbarMode::Always),
                         ),
                 ),
         )

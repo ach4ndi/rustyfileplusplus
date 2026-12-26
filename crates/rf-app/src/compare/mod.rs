@@ -5,9 +5,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::format;
 
 use crate::theme::{self, Palette};
@@ -638,9 +638,7 @@ pub fn render_compare<V: 'static>(
         .child(col_head)
         .child(
             div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(
-                gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll)
-                    .id("cmp-rows-scroll")
-                    .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                rf_ui::scrollbar::Scrollbar::vertical("cmp-rows-scroll", &state.scroll, rf_ui::scrollbar::ScrollbarMode::Always),
             ),
         )
         .child(summary_bar)
@@ -1069,9 +1067,7 @@ fn render_file_diff(
         .when_some(header_bar, |d, h| d.child(h))
         .child(
             div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(body).child(
-                gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll)
-                    .id("cmp-diff-scroll")
-                    .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                rf_ui::scrollbar::Scrollbar::vertical("cmp-diff-scroll", &state.scroll, rf_ui::scrollbar::ScrollbarMode::Always),
             ),
         )
         .child(status)

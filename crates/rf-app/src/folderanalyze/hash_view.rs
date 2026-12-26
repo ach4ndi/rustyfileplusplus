@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::input::{Input, InputState};
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::folderanalyze::hash_config::{BatchHashConfig, HashAlgo, parse_path_list};
 use rf_core::format;
 use rf_win::hash::{self, SelectedHashes};
@@ -609,7 +609,7 @@ pub fn render_batch_hash<V: 'static>(
                 .child(btn("bh-md5", ".md5", false).on_click(cx.listener(move |v, _, _, cx| cb_md5(v, "md5", cx))))
                 .child(btn("bh-sfv", ".sfv", false).on_click(cx.listener(move |v, _, _, cx| cb_sfv(v, "sfv", cx))))
                 .when_some(state.verify_input.clone(), |d, inp| {
-                    d.child(div().flex_1().min_w(px(220.)).child(Input::new(&inp)))
+                    d.child(div().flex_1().min_w(px(220.)).child(crate::text_menu::input(&inp)))
                 });
 
             let status_line = {
@@ -702,7 +702,7 @@ pub fn render_batch_hash<V: 'static>(
                         .hover(|s| s.bg(p.hover))
                         .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                             use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                            use gpui_kit::assets::IconName as L;
+                            use rf_ui::IconName as L;
                             let p_open = row_path.clone();
                             let p_tab = row_path.clone();
                             let p_cp = row_path.display().to_string();
@@ -758,9 +758,7 @@ pub fn render_batch_hash<V: 'static>(
                 .child(status_line)
                 .child(div().id("bh-table").flex_1().min_h_0().overflow_hidden().overflow_x_scroll().child(v_flex().h_full().min_w_full().child(header).child(
                     div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(rows_el).child(
-                        gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll)
-                            .id("bh-rows-scroll")
-                            .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                        rf_ui::scrollbar::Scrollbar::vertical("bh-rows-scroll", &state.scroll, rf_ui::scrollbar::ScrollbarMode::Always),
                     ),
                 )))
                 .into_any_element()
@@ -911,9 +909,7 @@ pub fn render_batch_hash<V: 'static>(
                 .when_some(state.notice.clone(), |d, n| d.child(div().px_3().py_1().text_xs().text_color(p.accent).border_b_1().border_color(p.divider).child(n)))
                 .child(
                     div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(
-                        gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll)
-                            .id("bh-fl-scroll")
-                            .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                        rf_ui::scrollbar::Scrollbar::vertical("bh-fl-scroll", &state.scroll, rf_ui::scrollbar::ScrollbarMode::Always),
                     ),
                 )
                 .into_any_element()

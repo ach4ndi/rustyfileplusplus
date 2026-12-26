@@ -5,9 +5,9 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
-use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::*;
+use rf_ui::scrollbar::{Scrollbar, ScrollbarMode};
+use rf_ui::{h_flex, v_flex};
+use gpui::*;
 use rf_core::folderanalyze::glint_tools::{ForensicsConfig, format_hex_row};
 use rf_core::format;
 use rf_win::folderanalyze::smart_organizer::detect_binary_category;
@@ -161,7 +161,7 @@ pub fn render_hex_view<V: 'static>(
         .w_full()
         .overflow_hidden()
         .child(rows)
-        .child(Scrollbar::vertical(&hex_scroll).id("hx-rows-scroll").mode(ScrollbarMode::Always));
+        .child(rf_ui::scrollbar::Scrollbar::vertical("hx-rows-scroll", &hex_scroll, ScrollbarMode::Always));
 
     v_flex().size_full().overflow_hidden().child(toolbar).child(body).into_any_element()
 }

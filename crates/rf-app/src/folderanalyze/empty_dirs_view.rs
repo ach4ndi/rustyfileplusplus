@@ -5,9 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::folderanalyze::empty_dirs::{EmptyDirSettings, EmptyScanResult, scan_empty_dirs};
 
 use crate::theme::{self, Palette};
@@ -355,9 +355,7 @@ pub fn render_empty_dirs<V: 'static>(
                     div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(
                         v_flex().id("ed-q-scroll").track_scroll(&state.scroll).size_full().overflow_hidden().overflow_y_scroll().child(list),
                     ).child(
-                        gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll)
-                            .id("ed-q-bar")
-                            .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                        rf_ui::scrollbar::Scrollbar::vertical("ed-q-bar", &state.scroll, rf_ui::scrollbar::ScrollbarMode::Always),
                     ),
                 )
                 .into_any_element()
@@ -564,7 +562,7 @@ pub fn render_empty_dirs<V: 'static>(
                                         .on_click(cx.listener(move |v, _, _, cx| cb_t(v, i, cx)))
                                         .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                                             use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                                            use gpui_kit::assets::IconName as L;
+                                            use rf_ui::IconName as L;
                                             let p_open = row_path.clone();
                                             let p_cp = row_path_cp.clone();
                                             let p_del = row_path.clone();

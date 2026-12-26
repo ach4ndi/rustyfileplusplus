@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::folderanalyze::media_config::{ImageViewerConfig, filmstrip_window, is_image_file, natural_cmp};
 use rf_core::format;
 
@@ -897,9 +897,7 @@ pub fn render_image_tab<V: 'static>(
                     .overflow_hidden()
                     .child(rows)
                     .child(
-                        gpui_kit::component::scroll::Scrollbar::vertical(&state.meta_scroll)
-                            .id("iv-meta-scrollbar")
-                            .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                        rf_ui::scrollbar::Scrollbar::vertical("iv-meta-scrollbar", &state.meta_scroll, rf_ui::scrollbar::ScrollbarMode::Always),
                     ),
             )
     });

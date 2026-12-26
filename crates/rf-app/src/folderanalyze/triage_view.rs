@@ -4,9 +4,9 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::folderanalyze::glint_tools::{ExtractedIndicators, ForensicsConfig, extract_indicators};
 use rf_win::folderanalyze::smart_organizer::detect_binary_category;
 
@@ -95,7 +95,7 @@ pub fn render_quick_triage<V: 'static>(
                         .hover(|st| st.bg(p.hover))
                         .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                             use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                            use gpui_kit::assets::IconName as L;
+                            use rf_ui::IconName as L;
                             let cp = s_cp.clone();
                             let items = vec![
                                 Item::action("Copy Value", MenuIcon::Lucide(L::Copy), move |_, cx| {
@@ -140,9 +140,7 @@ pub fn render_quick_triage<V: 'static>(
         .overflow_hidden()
         .child(body)
         .child(
-            gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll)
-                .id("qt-scroll")
-                .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+            rf_ui::scrollbar::Scrollbar::vertical("qt-scroll", &state.scroll, rf_ui::scrollbar::ScrollbarMode::Always),
         )
         .into_any_element()
 }

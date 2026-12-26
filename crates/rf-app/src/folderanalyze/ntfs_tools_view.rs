@@ -9,9 +9,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::folderanalyze::ntfs_tools::{FileBadSectorReport, FileFragReport, NtfsToolsConfig};
 use rf_core::format;
 use rf_win::folderanalyze::ntfs_tools as win_ntfs;
@@ -506,9 +506,7 @@ pub fn render_ntfs_tools<V: 'static>(
                 .overflow_hidden()
                 .child(list)
                 .child(
-                    gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll)
-                        .id("nt-str-scroll")
-                        .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                    rf_ui::scrollbar::Scrollbar::vertical("nt-str-scroll", &state.scroll, rf_ui::scrollbar::ScrollbarMode::Always),
                 )
                 .into_any_element()
         }
@@ -534,7 +532,7 @@ pub fn render_ntfs_tools<V: 'static>(
                                 .hover(|s| s.bg(p.hover))
                                 .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                                     use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                                    use gpui_kit::assets::IconName as L;
+                                    use rf_ui::IconName as L;
                                     let f1 = fn_cp.clone();
                                     let r1 = rs_cp.clone();
                                     let items = vec![
@@ -561,9 +559,7 @@ pub fn render_ntfs_tools<V: 'static>(
                     .overflow_hidden()
                     .child(list)
                     .child(
-                        gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll)
-                            .id("nt-usn-scroll")
-                            .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                        rf_ui::scrollbar::Scrollbar::vertical("nt-usn-scroll", &state.scroll, rf_ui::scrollbar::ScrollbarMode::Always),
                     )
                     .into_any_element()
             }
@@ -714,7 +710,7 @@ pub fn render_ntfs_tools<V: 'static>(
                                 }))
                                 .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                                     use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                                    use gpui_kit::assets::IconName as L;
+                                    use rf_ui::IconName as L;
                                     let p_open = rp.clone();
                                     let p_tab = rp.clone();
                                     let p_cp = rp.display().to_string();
@@ -730,7 +726,7 @@ pub fn render_ntfs_tools<V: 'static>(
                                         Item::action("Copy Path", MenuIcon::Lucide(L::Copy), move |_, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(p_cp.clone()));
                                         }),
-                                        Item::action("Copy Sector Range(s)", MenuIcon::Lucide(L::Database), move |_, cx| {
+                                        Item::action("Copy Sector Range(s)", MenuIcon::Lucide(L::HardDrive), move |_, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(s_cp.clone()));
                                         }),
                                     ];
@@ -772,9 +768,7 @@ pub fn render_ntfs_tools<V: 'static>(
                         .overflow_hidden()
                         .child(list)
                         .child(
-                            gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll)
-                                .id("nt-frag-scroll")
-                                .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                            rf_ui::scrollbar::Scrollbar::vertical("nt-frag-scroll", &state.scroll, rf_ui::scrollbar::ScrollbarMode::Always),
                         ),
                 )
                 .into_any_element()
@@ -889,7 +883,7 @@ pub fn render_ntfs_tools<V: 'static>(
                                 }))
                                 .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                                     use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                                    use gpui_kit::assets::IconName as L;
+                                    use rf_ui::IconName as L;
                                     let p_open = rp.clone();
                                     let p_tab = rp.clone();
                                     let p_cp = rp.display().to_string();
@@ -949,9 +943,7 @@ pub fn render_ntfs_tools<V: 'static>(
                         .overflow_hidden()
                         .child(list)
                         .child(
-                            gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll)
-                                .id("nt-bad-scroll")
-                                .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                            rf_ui::scrollbar::Scrollbar::vertical("nt-bad-scroll", &state.scroll, rf_ui::scrollbar::ScrollbarMode::Always),
                         ),
                 )
                 .into_any_element()

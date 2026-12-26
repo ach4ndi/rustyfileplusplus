@@ -5,21 +5,21 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use gpui::*;
 use rf_core::ToolKind;
 
 use crate::theme::Palette;
 
 pub fn tab_icon(kind: ToolKind) -> L {
     match kind {
-        ToolKind::EmptyFolders => L::FolderMinus,
+        ToolKind::EmptyFolders => L::Folder,
         ToolKind::Compare => L::GitCompareArrows,
-        ToolKind::DriveHealth => L::HeartPulse,
+        ToolKind::DriveHealth => L::Activity,
         ToolKind::Duplicates => L::Copy,
         ToolKind::FontViewer => L::Type,
-        ToolKind::ComicViewer => L::BookOpen,
-        ToolKind::EpubViewer => L::BookText,
+        ToolKind::ComicViewer => L::FileText,
+        ToolKind::EpubViewer => L::FileText,
         ToolKind::ImageViewer => L::Image,
         ToolKind::GitLog => L::GitBranch,
         ToolKind::GitHistory => L::Clock,
@@ -31,13 +31,13 @@ pub fn tab_icon(kind: ToolKind) -> L {
         ToolKind::FileOrganizer => L::WandSparkles,
         ToolKind::BulkCreate => L::FolderPlus,
         ToolKind::AdvancedRename => L::PencilLine,
-        ToolKind::ClipboardCatcher => L::Clipboard,
+        ToolKind::ClipboardCatcher => L::ClipboardCopy,
         ToolKind::SplitCombine => L::Scissors,
-        ToolKind::NtfsTools => L::Database,
+        ToolKind::NtfsTools => L::HardDrive,
         ToolKind::TimeMachine => L::Clock,
-        ToolKind::HexViewer => L::Binary,
+        ToolKind::HexViewer => L::Code,
         ToolKind::Timeline => L::CalendarDays,
-        ToolKind::QuickTriage => L::ScanSearch,
+        ToolKind::QuickTriage => L::Search,
         ToolKind::FileLocker => L::Lock,
     }
 }
@@ -887,12 +887,12 @@ impl Render for ToolTabView {
                 if need_input {
                     let initial = self.font_state.as_ref().map(|fs| fs.custom_text.clone()).unwrap_or_default();
                     let input = cx.new(|cx| {
-                        gpui_kit::component::input::InputState::new(window, cx)
+                        rf_ui::input::InputState::new(window, cx)
                             .placeholder("Type custom preview text…")
                             .default_value(initial)
                     });
-                    let sub = cx.subscribe_in(&input, window, |v: &mut Self, inp, ev: &gpui_kit::component::input::InputEvent, _, cx| {
-                        use gpui_kit::component::input::InputEvent;
+                    let sub = cx.subscribe_in(&input, window, |v: &mut Self, inp, ev: &rf_ui::input::InputEvent, _, cx| {
+                        use rf_ui::input::InputEvent;
                         match ev {
                             InputEvent::Change => {
                                 let val = inp.read(cx).value().to_string();
@@ -1070,7 +1070,7 @@ impl Render for ToolTabView {
                     es.ensure_loaded();
                 }
                 if self.epub_state.as_ref().is_some_and(|es| es.search_input.is_none()) {
-                    use gpui_kit::component::input::{InputEvent, InputState};
+                    use rf_ui::input::{InputEvent, InputState};
                     let si = cx.new(|cx| InputState::new(window, cx).placeholder("Search in chapter…"));
                     let ni = cx.new(|cx| InputState::new(window, cx).placeholder("Add note…"));
                     let sub_s = cx.subscribe_in(&si, window, |v: &mut Self, inp, ev: &InputEvent, _, cx| {
@@ -1462,16 +1462,16 @@ impl Render for ToolTabView {
             ToolKind::AdvancedSearch => {
                 let need_inputs = self.adv_search_state.as_ref().is_some_and(|s| s.name_input.is_none());
                 if need_inputs {
-                    use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+                    use rf_ui::input::{InputEvent, InputState};
                     let n_inp = cx.new(|cx| InputState::new(window, cx).placeholder("Name, *.pdf, or ext:pdf size:>10mb dm:last7d jpg|png !draft…"));
                     let smi_inp = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
                     let sma_inp = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
-                    let c_inp = cx.new(|cx| TextareaState::new(window, cx).rows(4).auto_grow(3, 12).placeholder("Text, multiple lines/patterns, or hex bytes (e.g. 89 50 4E 47)…"));
+                    let c_inp = cx.new(|cx| InputState::new(window, cx).rows(4).auto_grow(3, 12).placeholder("Text, multiple lines/patterns, or hex bytes (e.g. 89 50 4E 47)…"));
                     let t_inp = cx.new(|cx| InputState::new(window, cx).placeholder("Comma-separated tags…"));
                     let e_init = self.adv_search_state.as_ref().map(|s| s.query.excluded_patterns.clone()).unwrap_or_default();
                     let e_inp = cx.new(|cx| InputState::new(window, cx).placeholder(".git;node_modules;target;*.tmp").default_value(e_init));
                     let q_init = self.adv_search_state.as_ref().map(|s| s.query_text.clone()).unwrap_or_default();
-                    let q_inp = cx.new(|cx| TextareaState::new(window, cx).rows(3).auto_grow(2, 8).placeholder("size > 10mb AND ext IN ('mp4', 'mkv') ORDER BY size DESC LIMIT 50").default_value(q_init));
+                    let q_inp = cx.new(|cx| InputState::new(window, cx).rows(3).auto_grow(2, 8).placeholder("size > 10mb AND ext IN ('mp4', 'mkv') ORDER BY size DESC LIMIT 50").default_value(q_init));
                     let d_inp = cx.new(|cx| InputState::new(window, cx).placeholder("Search inside PDF, DOCX, XLSX, PPTX, EPUB, HTML, MD, code… (supports \"phrase\" !exclude)"));
                     let s1 = cx.subscribe_in(&n_inp, window, |v: &mut Self, inp, ev: &InputEvent, _, cx| {
                         if matches!(ev, InputEvent::Change) {
@@ -1643,7 +1643,7 @@ impl Render for ToolTabView {
             ToolKind::BatchHash => {
                 let need_verify = self.hash_state.as_ref().is_some_and(|s| s.verify_input.is_none());
                 if need_verify {
-                    use gpui_kit::component::input::{InputEvent, InputState};
+                    use rf_ui::input::{InputEvent, InputState};
                     let inp = cx.new(|cx| InputState::new(window, cx).placeholder("Paste expected hash to verify…"));
                     let sub = cx.subscribe_in(&inp, window, |v: &mut Self, inp, ev: &InputEvent, _, cx| {
                         if matches!(ev, InputEvent::Change) {
@@ -1842,7 +1842,7 @@ impl Render for ToolTabView {
             ToolKind::TimeAttrs => {
                 let need_inps = self.ta_state.as_ref().is_some_and(|s| s.modified_input.is_none());
                 if need_inps {
-                    use gpui_kit::component::input::{InputEvent, InputState};
+                    use rf_ui::input::{InputEvent, InputState};
                     let (m_init, c_init, a_init, sh_init) = self
                         .ta_state
                         .as_ref()
@@ -1948,7 +1948,7 @@ impl Render for ToolTabView {
             ToolKind::PermissionsReporter => {
                 let need_f = self.perm_state.as_ref().is_some_and(|s| s.filter_input.is_none());
                 if need_f {
-                    use gpui_kit::component::input::{InputEvent, InputState};
+                    use rf_ui::input::{InputEvent, InputState};
                     let inp = cx.new(|cx| InputState::new(window, cx).placeholder("Filter path / account / owner…"));
                     let sub = cx.subscribe_in(&inp, window, |v: &mut Self, inp, ev: &InputEvent, _, cx| {
                         if matches!(ev, InputEvent::Change) {
@@ -2030,7 +2030,7 @@ impl Render for ToolTabView {
             ToolKind::FolderMonitor => {
                 let need_s = self.monitor_state.as_ref().is_some_and(|s| s.search_input.is_none());
                 if need_s {
-                    use gpui_kit::component::input::{InputEvent, InputState};
+                    use rf_ui::input::{InputEvent, InputState};
                     let inp = cx.new(|cx| InputState::new(window, cx).placeholder("Filter events by path…"));
                     let sub = cx.subscribe_in(&inp, window, |v: &mut Self, inp, ev: &InputEvent, _, cx| {
                         if matches!(ev, InputEvent::Change) {
@@ -2194,7 +2194,7 @@ impl Render for ToolTabView {
             ToolKind::BulkCreate => {
                 let need_inp = self.bc_state.as_ref().is_some_and(|s| s.input.is_none());
                 if need_inp {
-                    use gpui_kit::component::input::{InputEvent, InputState};
+                    use rf_ui::input::{InputEvent, InputState};
                     let inp = cx.new(|cx| InputState::new(window, cx).placeholder("Paste lines via button, or enter path (e.g. docs/ or notes/todo.txt)…"));
                     let sub = cx.subscribe_in(&inp, window, |v: &mut Self, inp, ev: &InputEvent, _, cx| {
                         if matches!(ev, InputEvent::Change) {
@@ -2247,7 +2247,7 @@ impl Render for ToolTabView {
             ToolKind::SplitCombine => {
                 let need_p = self.sc_state.as_ref().is_some_and(|s| s.prefix_input.is_none());
                 if need_p {
-                    use gpui_kit::component::input::{InputEvent, InputState};
+                    use rf_ui::input::{InputEvent, InputState};
                     let init = self.sc_state.as_ref().map(|s| s.prefix_text.clone()).unwrap_or_default();
                     let inp = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. part_").default_value(init));
                     let sub = cx.subscribe_in(&inp, window, |v: &mut Self, inp, ev: &InputEvent, _, cx| {
@@ -2450,7 +2450,7 @@ impl Render for ToolTabView {
             ToolKind::AdvancedRename => {
                 let need_inputs = self.adv_rename_state.as_ref().is_some_and(|s| s.input_a.is_none());
                 if need_inputs {
-                    use gpui_kit::component::input::{InputEvent, InputState};
+                    use rf_ui::input::{InputEvent, InputState};
                     let ia = cx.new(|cx| InputState::new(window, cx));
                     let ib = cx.new(|cx| InputState::new(window, cx));
                     let ic = cx.new(|cx| InputState::new(window, cx));
@@ -2513,7 +2513,7 @@ impl Render for ToolTabView {
             ToolKind::ClipboardCatcher => {
                 let need_inputs = self.cc_state.as_ref().is_some_and(|s| s.search_input.is_none());
                 if need_inputs {
-                    use gpui_kit::component::input::{InputEvent, InputState};
+                    use rf_ui::input::{InputEvent, InputState};
                     let si = cx.new(|cx| InputState::new(window, cx).placeholder("Search history, tag, app…"));
                     let ti = cx.new(|cx| InputState::new(window, cx).placeholder("tag1, tag2"));
                     let sub_s = cx.subscribe_in(&si, window, |v: &mut Self, inp, ev: &InputEvent, _, cx| {

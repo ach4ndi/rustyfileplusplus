@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::classify::{Classifier, Safety};
 use rf_core::format;
 use rf_win::diskusage::{DiskTree, Metric};
@@ -987,7 +987,7 @@ pub fn render_reporter<V: 'static>(
                 .hover(|s| s.bg(p.hover))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                     use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                    use gpui_kit::assets::IconName as L;
+                    use rf_ui::IconName as L;
                     let maybe_path = std::path::PathBuf::from(&r_detail);
                     let has_path = maybe_path.is_absolute();
                     let p_open = maybe_path.clone();
@@ -1005,7 +1005,7 @@ pub fn render_reporter<V: 'static>(
                         items.push(Item::action("Open Folder in New Tab", MenuIcon::Lucide(L::FolderOpen), move |window, cx| {
                             crate::workspace::open_path_select_in_tab(p_tab.clone(), window, cx);
                         }));
-                        items.push(Item::action("Exclude from Disk Usage", MenuIcon::Lucide(L::FolderMinus), move |_, cx| {
+                        items.push(Item::action("Exclude from Disk Usage", MenuIcon::Lucide(L::Folder), move |_, cx| {
                             let cb = cb_ex.clone();
                             let pe = p_excl.clone();
                             let _ = w_ex.update(cx, |v, cx| cb(v, pe, cx));
@@ -1130,9 +1130,7 @@ pub fn render_reporter<V: 'static>(
                                 .overflow_hidden()
                                 .child(table)
                                 .child(
-                                    gpui_kit::component::scroll::Scrollbar::vertical(&rep_scroll)
-                                        .id("rep-table-scroll")
-                                        .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                                    rf_ui::scrollbar::Scrollbar::vertical("rep-table-scroll", &rep_scroll, rf_ui::scrollbar::ScrollbarMode::Always),
                                 ),
                         )
                         .child(totals)

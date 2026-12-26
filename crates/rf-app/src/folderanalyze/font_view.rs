@@ -5,10 +5,10 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use gpui_kit::component::input::InputState;
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::input::InputState;
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::folderanalyze::font_config::{FontTemplate, FontViewerConfig};
 use rf_core::format;
 
@@ -298,7 +298,7 @@ pub fn render_font_view<V: 'static>(
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                     use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                    use gpui_kit::assets::IconName as L;
+                    use rf_ui::IconName as L;
                     let pt = f_path.clone();
                     let pc = f_path.display().to_string();
                     let pf = f_fam.clone();
@@ -794,9 +794,7 @@ pub fn render_font_view<V: 'static>(
 
     v_flex().size_full().overflow_hidden().child(header).child(
         div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(body).child(
-            gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll)
-                .id("fv-body-scroll")
-                .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+            rf_ui::scrollbar::Scrollbar::vertical("fv-body-scroll", &state.scroll, rf_ui::scrollbar::ScrollbarMode::Always),
         ),
     ).into_any_element()
 }

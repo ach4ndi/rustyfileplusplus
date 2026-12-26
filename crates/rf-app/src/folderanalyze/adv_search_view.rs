@@ -5,11 +5,11 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::component::input::{InputState, TextareaState};
-use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::input::InputState;
+use rf_ui::scrollbar::{Scrollbar, ScrollbarMode};
+use rf_ui::{Icon, h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::folderanalyze::adv_search::{
     AdvSearchHit, AdvSearchQuery, AdvSearchTab, AttrMatchMode, ContentMode, ContentMultiMode, ContentType, DateCompare, DateField, DateUnit, FileTypePreset, NameMatchMode, NumCmp, SizeUnit, run_search,
 };
@@ -52,10 +52,10 @@ pub struct AdvSearchState {
     pub name_input: Option<Entity<InputState>>,
     pub size_min_input: Option<Entity<InputState>>,
     pub size_max_input: Option<Entity<InputState>>,
-    pub content_input: Option<Entity<TextareaState>>,
+    pub content_input: Option<Entity<InputState>>,
     pub tags_input: Option<Entity<InputState>>,
     pub excluded_input: Option<Entity<InputState>>,
-    pub query_input: Option<Entity<TextareaState>>,
+    pub query_input: Option<Entity<InputState>>,
     pub doc_input: Option<Entity<InputState>>,
     pub results: Vec<AdvSearchHit>,
     pub searched: bool,
@@ -863,7 +863,7 @@ pub fn render_adv_search<V: 'static>(
                                     .border_1()
                                     .border_color(p.divider)
                                     .bg(p.content_bg)
-                                    .child(crate::text_menu::textarea(inp).appearance(false)),
+                                    .child(crate::text_menu::textarea(inp, p, None)),
                             ),
                     )
                 })
@@ -1063,7 +1063,7 @@ pub fn render_adv_search<V: 'static>(
                             let row_parent = parent.clone();
                             cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                                 use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                                use gpui_kit::assets::IconName as L;
+                                use rf_ui::IconName as L;
                                 let p_open = row_path.clone();
                                 let p_dir = row_path.clone();
                                 let _ = &row_parent;
@@ -1138,9 +1138,7 @@ pub fn render_adv_search<V: 'static>(
             }
             v_flex().flex_1().min_h_0().w_full().overflow_hidden().child(hdr).child(
                 div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(rows).child(
-                    Scrollbar::vertical(&state.results_scroll)
-                        .id("as-results-scroll")
-                        .mode(ScrollbarMode::Always),
+                    rf_ui::scrollbar::Scrollbar::vertical("as-results-scroll", &state.results_scroll, ScrollbarMode::Always),
                 ),
             ).into_any_element()
         }
@@ -1173,7 +1171,7 @@ pub fn render_adv_search<V: 'static>(
                             let row_parent = hit.path.parent().map(|d| d.display().to_string()).unwrap_or_default();
                             cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                                 use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                                use gpui_kit::assets::IconName as L;
+                                use rf_ui::IconName as L;
                                 let p_open = row_path.clone();
                                 let p_dir = row_path.clone();
                                 let _ = &row_parent;
@@ -1237,9 +1235,7 @@ pub fn render_adv_search<V: 'static>(
                         .child(grid),
                 )
                 .child(
-                    Scrollbar::vertical(&state.results_scroll)
-                        .id("as-grid-scroll")
-                        .mode(ScrollbarMode::Always),
+                    rf_ui::scrollbar::Scrollbar::vertical("as-grid-scroll", &state.results_scroll, ScrollbarMode::Always),
                 )
                 .into_any_element()
         }
@@ -1325,7 +1321,7 @@ pub fn render_adv_search<V: 'static>(
                         .hover(|s| s.bg(p.hover).text_color(p.text))
                         .on_click(cx.listener(move |_, _, window, cx| {
                             use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                            use gpui_kit::assets::IconName as L;
+                            use rf_ui::IconName as L;
                             let cp = copy_all_paths.clone();
                             let cn = copy_all_names.clone();
                             let cc = copy_all_csv.clone();
@@ -1359,7 +1355,7 @@ pub fn render_adv_search<V: 'static>(
                         .hover(|s| s.bg(p.hover).text_color(p.text))
                         .on_click(cx.listener(move |_, _, window, cx| {
                             use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                            use gpui_kit::assets::IconName as L;
+                            use rf_ui::IconName as L;
                             let mk_export = |fmt: &'static str, label: &'static str, ic: L| {
                                 let hits = export_hits.clone();
                                 Item::action(label, MenuIcon::Lucide(ic), move |_, cx| {
@@ -1401,7 +1397,7 @@ pub fn render_adv_search<V: 'static>(
                             let items = vec![
                                 mk_export("txt", "Export as TXT", L::FileText),
                                 mk_export("csv", "Export as CSV", L::FileSpreadsheet),
-                                mk_export("xlsx", "Export as XLSX", L::Table),
+                                mk_export("xlsx", "Export as XLSX", L::FileSpreadsheet),
                                 mk_export("html", "Export as HTML", L::Code),
                                 mk_export("pdf", "Export as PDF", L::FileType),
                             ];
@@ -1505,7 +1501,7 @@ pub fn render_adv_search<V: 'static>(
                     .border_color(p.divider)
                     .bg(p.pressed)
                     .items_center()
-                    .child(Icon::new(gpui_kit::assets::IconName::Folder).size(px(12.)).text_color(p.accent))
+                    .child(Icon::new(rf_ui::IconName::Folder).size(px(12.)).text_color(p.accent))
                     .child(div().text_xs().text_color(p.text).child(label))
                     .when(multi, |d| {
                         d.child(
@@ -1888,7 +1884,7 @@ pub fn render_adv_search<V: 'static>(
                                 let row_name = name.clone();
                                 cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                                     use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                                    use gpui_kit::assets::IconName as L;
+                                    use rf_ui::IconName as L;
                                     let p_open = row_path.clone();
                                     let p_dir = row_path.clone();
                                     let p_cp = row_path.display().to_string();
@@ -1958,9 +1954,7 @@ pub fn render_adv_search<V: 'static>(
                         .child(grid),
                 )
                 .child(
-                    Scrollbar::vertical(&state.results_scroll)
-                        .id("as-dgrid-scroll")
-                        .mode(ScrollbarMode::Always),
+                    rf_ui::scrollbar::Scrollbar::vertical("as-dgrid-scroll", &state.results_scroll, ScrollbarMode::Always),
                 )
                 .into_any_element()
         }
@@ -2013,7 +2007,7 @@ pub fn render_adv_search<V: 'static>(
                             let row_parent = parent.clone();
                             cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                                 use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                                use gpui_kit::assets::IconName as L;
+                                use rf_ui::IconName as L;
                                 let p_open = row_path.clone();
                                 let p_dir = row_path.clone();
                                 let _ = &row_parent;
@@ -2073,9 +2067,7 @@ pub fn render_adv_search<V: 'static>(
             .overflow_hidden()
             .child(rows)
             .child(
-                Scrollbar::vertical(&state.results_scroll)
-                    .id("as-doc-scroll")
-                    .mode(ScrollbarMode::Always),
+                rf_ui::scrollbar::Scrollbar::vertical("as-doc-scroll", &state.results_scroll, ScrollbarMode::Always),
             )
             .into_any_element()
         }
@@ -2103,7 +2095,7 @@ pub fn render_adv_search<V: 'static>(
                             .border_1()
                             .border_color(p.divider)
                             .bg(p.content_bg)
-                            .child(crate::text_menu::textarea(inp).appearance(false)),
+                            .child(crate::text_menu::textarea(inp, p, None)),
                     )
                     .child(
                         div()
@@ -3088,7 +3080,7 @@ fn render_results_tree<V: 'static>(
                         }))
                         .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                             use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                            use gpui_kit::assets::IconName as L;
+                            use rf_ui::IconName as L;
                             let p_open = dir_ctx_p.clone();
                             let p_cp = dir_ctx_p.display().to_string();
                             let p_nm = dir_ctx_n.clone();
@@ -3107,7 +3099,7 @@ fn render_results_tree<V: 'static>(
                             fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
                         }))
                         .child(div().w(px(14.)).text_xs().text_color(p.text_tertiary).child(if expanded { "▾" } else { "▸" }))
-                        .child(Icon::new(gpui_kit::assets::IconName::Folder).size(px(14.)).text_color(p.accent))
+                        .child(Icon::new(rf_ui::IconName::Folder).size(px(14.)).text_color(p.accent))
                         .child(div().flex_1().min_w_0().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.text).overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
                         .child(div().px_1p5().py_0p5().rounded(theme::RADIUS_SM).bg(p.pressed).text_size(px(10.)).text_color(p.text_secondary).child(format!("{count} item(s)")))
                         .when(prefs.col_size, |d| {
@@ -3170,7 +3162,7 @@ fn render_results_tree<V: 'static>(
                         }))
                         .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                             use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                            use gpui_kit::assets::IconName as L;
+                            use rf_ui::IconName as L;
                             let p_open = row_path.clone();
                             let p_dir = row_path.clone();
                             let p_cp = row_path.display().to_string();
@@ -3254,9 +3246,7 @@ fn render_results_tree<V: 'static>(
                 .overflow_hidden()
                 .child(rows)
                 .child(
-                    Scrollbar::vertical(&state.results_scroll)
-                        .id("as-tree-scroll")
-                        .mode(ScrollbarMode::Always),
+                    rf_ui::scrollbar::Scrollbar::vertical("as-tree-scroll", &state.results_scroll, ScrollbarMode::Always),
                 ),
         )
         .into_any_element()

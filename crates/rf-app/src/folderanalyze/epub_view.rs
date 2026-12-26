@@ -4,10 +4,10 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::input::{Input, InputState};
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::folderanalyze::media_config::{
     EpubAnnotation, EpubAnnotationsStore, EpubBookmark, EpubBookmarksStore, EpubFontFamily,
     EpubViewerConfig, HighlightColor, ReadingProgress, ReadingProgressStore, ReflowTheme,
@@ -567,7 +567,7 @@ pub fn render_epub_view<V: 'static>(
             .border_b_1()
             .border_color(p.divider)
             .bg(p.pressed)
-            .when_some(state.search_input.clone(), |d, si| d.child(div().w(px(260.)).child(Input::new(&si))))
+            .when_some(state.search_input.clone(), |d, si| d.child(div().w(px(260.)).child(crate::text_menu::input(&si))))
             .child(mut_btn("ep-sr-go", "Find in Chapter".into(), true, Box::new(|s| s.run_search()), cx))
             .child(div().text_xs().text_color(p.text_secondary).child(format!("{} match(es)", state.search_hits.len())))
     });
@@ -795,7 +795,7 @@ pub fn render_epub_view<V: 'static>(
                     h_flex()
                         .gap_1p5()
                         .items_center()
-                        .when_some(state.note_input.clone(), |d, ni| d.child(div().flex_1().child(Input::new(&ni))))
+                        .when_some(state.note_input.clone(), |d, ni| d.child(div().flex_1().child(crate::text_menu::input(&ni))))
                         .child(mut_btn("ep-nt-sv", "Save".into(), true, Box::new(move |s| {
                             let n = s.note_draft.clone();
                             s.save_note_for_para(pi, n);
@@ -950,9 +950,7 @@ pub fn render_epub_view<V: 'static>(
                 .overflow_hidden()
                 .when_some(sidebar, |d, sb| d.child(sb))
                 .child(div().relative().flex_1().min_w_0().min_h_0().h_full().overflow_hidden().child(body).child(
-                    gpui_kit::component::scroll::Scrollbar::vertical(&state.reader_scroll)
-                        .id("ep-reader-scroll")
-                        .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                    rf_ui::scrollbar::Scrollbar::vertical("ep-reader-scroll", &state.reader_scroll, rf_ui::scrollbar::ScrollbarMode::Always),
                 )),
         )
         .into_any_element()

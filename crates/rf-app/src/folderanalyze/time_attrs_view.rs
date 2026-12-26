@@ -4,10 +4,10 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::input::{Input, InputState};
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::folderanalyze::time_attrs::{
     AttrTri, DateTimeParts, ExifTimeKind, ShiftUnit, TimeAttrsConfig, TimeField, TimeOpMode,
     parse_datetime, parse_filename_time,
@@ -429,13 +429,13 @@ pub fn render_time_attrs<V: 'static>(
                     v_flex()
                         .gap_2()
                         .when_some(state.modified_input.clone(), |d, inp| {
-                            d.child(h_flex().gap_2().items_center().child(chk("ta-fm", "Modified", state.apply_modified, |s| s.apply_modified = !s.apply_modified, cx)).child(div().w(px(210.)).child(Input::new(&inp))))
+                            d.child(h_flex().gap_2().items_center().child(chk("ta-fm", "Modified", state.apply_modified, |s| s.apply_modified = !s.apply_modified, cx)).child(div().w(px(210.)).child(crate::text_menu::input(&inp))))
                         })
                         .when_some(state.created_input.clone(), |d, inp| {
-                            d.child(h_flex().gap_2().items_center().child(chk("ta-fc", "Created ", state.apply_created, |s| s.apply_created = !s.apply_created, cx)).child(div().w(px(210.)).child(Input::new(&inp))))
+                            d.child(h_flex().gap_2().items_center().child(chk("ta-fc", "Created ", state.apply_created, |s| s.apply_created = !s.apply_created, cx)).child(div().w(px(210.)).child(crate::text_menu::input(&inp))))
                         })
                         .when_some(state.accessed_input.clone(), |d, inp| {
-                            d.child(h_flex().gap_2().items_center().child(chk("ta-fa", "Accessed", state.apply_accessed, |s| s.apply_accessed = !s.apply_accessed, cx)).child(div().w(px(210.)).child(Input::new(&inp))))
+                            d.child(h_flex().gap_2().items_center().child(chk("ta-fa", "Accessed", state.apply_accessed, |s| s.apply_accessed = !s.apply_accessed, cx)).child(div().w(px(210.)).child(crate::text_menu::input(&inp))))
                         })
                         .child(h_flex().gap_2().child(btn("ta-now", "Set All to Current Time", false).on_click(cx.listener(move |v, _, w, cx| cb_now(v, w, cx)))))
                         .into_any_element()
@@ -456,7 +456,7 @@ pub fn render_time_attrs<V: 'static>(
                                 .gap_2()
                                 .items_center()
                                 .child(div().text_xs().text_color(p.text_secondary).child(if state.mode == TimeOpMode::BeOlder { "Subtract:" } else { "Add:" }))
-                                .when_some(state.shift_input.clone(), |d, inp| d.child(div().w(px(90.)).child(Input::new(&inp))))
+                                .when_some(state.shift_input.clone(), |d, inp| d.child(div().w(px(90.)).child(crate::text_menu::input(&inp))))
                                 .child(units),
                         )
                         .child(
@@ -610,7 +610,7 @@ pub fn render_time_attrs<V: 'static>(
                             .hover(|s| s.bg(p.hover))
                             .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                                 use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                                use gpui_kit::assets::IconName as L;
+                                use rf_ui::IconName as L;
                                 let p_open = p_row.clone();
                                 let p_tab = p_row.clone();
                                 let p_cp = p_row.display().to_string();
@@ -685,9 +685,7 @@ pub fn render_time_attrs<V: 'static>(
                         .overflow_hidden()
                         .child(rows)
                         .child(
-                            gpui_kit::component::scroll::Scrollbar::vertical(&state.list_scroll)
-                                .id("ta-fl-scroll")
-                                .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                            rf_ui::scrollbar::Scrollbar::vertical("ta-fl-scroll", &state.list_scroll, rf_ui::scrollbar::ScrollbarMode::Always),
                         ),
                 )
                 .into_any_element()

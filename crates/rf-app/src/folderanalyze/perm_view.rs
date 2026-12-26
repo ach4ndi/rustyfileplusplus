@@ -10,11 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::input::{Input, InputState};
+use rf_ui::scrollbar::{Scrollbar, ScrollbarMode};
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::folderanalyze::perm_config::PermReporterConfig;
 use rf_core::format;
 use rf_win::folderanalyze::permissions as win_perm;
@@ -265,7 +265,7 @@ pub fn render_perm_reporter<V: 'static>(
         .child(btn("pr-add", "+ Add Folder", false).on_click(cx.listener(move |v, _, _, cx| cb_add(v, cx))))
         .child(btn("pr-exp", "Export CSV", false).on_click(cx.listener(move |v, _, _, cx| cb_exp(v, cx))))
         .when_some(state.filter_input.clone(), |d, inp| {
-            d.child(div().w(px(220.)).child(Input::new(&inp)))
+            d.child(div().w(px(220.)).child(crate::text_menu::input(&inp)))
         })
         .child(div().flex_1())
         .child(
@@ -341,7 +341,7 @@ pub fn render_perm_reporter<V: 'static>(
                 .h_full()
                 .border_r_1()
                 .border_color(p.divider)
-                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(tree_el).child(Scrollbar::vertical(&pr_tree_scroll).id("pr-tree-scroll").mode(ScrollbarMode::Always)))
+                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(tree_el).child(rf_ui::scrollbar::Scrollbar::vertical("pr-tree-scroll", &pr_tree_scroll, ScrollbarMode::Always)))
                 .child(
                     v_flex()
                         .flex_shrink_0()
@@ -439,7 +439,7 @@ pub fn render_perm_reporter<V: 'static>(
                             .child(div().px_2().py_1().bg(p.pressed).border_b_1().border_color(p.divider).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.accent).child(format!("Subfolders ({} immediate / {} total)", node.immediate_subfolders, node.total_subfolders)))
                             .child(sub_rows),
                     );
-                div().relative().flex_1().min_w_0().h_full().overflow_hidden().child(det).child(Scrollbar::vertical(&pr_det_scroll).id("pr-detail-scroll").mode(ScrollbarMode::Always)).into_any_element()
+                div().relative().flex_1().min_w_0().h_full().overflow_hidden().child(det).child(rf_ui::scrollbar::Scrollbar::vertical("pr-detail-scroll", &pr_det_scroll, ScrollbarMode::Always)).into_any_element()
             } else {
                 div().flex_1().p_6().text_sm().text_color(p.text_tertiary).child("Select a folder in the tree to inspect its permissions.").into_any_element()
             };
@@ -481,7 +481,7 @@ pub fn render_perm_reporter<V: 'static>(
                         .hover(|s| s.bg(p.hover))
                         .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                             use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                            use gpui_kit::assets::IconName as L;
+                            use rf_ui::IconName as L;
                             let p_tab = PathBuf::from(&rp);
                             let p_cp = rp.clone();
                             let p_ow = row_own.clone();
@@ -519,7 +519,7 @@ pub fn render_perm_reporter<V: 'static>(
             v_flex()
                 .flex_1()
                 .min_h_0()
-                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(div().id("pr-fp-wrap").size_full().overflow_hidden().overflow_x_scroll().child(v_flex().h_full().min_w_full().child(list))).child(Scrollbar::vertical(&pr_fp_scroll).id("pr-fp-scroll").mode(ScrollbarMode::Always)))
+                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(div().id("pr-fp-wrap").size_full().overflow_hidden().overflow_x_scroll().child(v_flex().h_full().min_w_full().child(list))).child(rf_ui::scrollbar::Scrollbar::vertical("pr-fp-scroll", &pr_fp_scroll, ScrollbarMode::Always)))
                 .child(
                     h_flex()
                         .flex_shrink_0()
@@ -557,7 +557,7 @@ pub fn render_perm_reporter<V: 'static>(
                     );
                 }
             }
-            div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(Scrollbar::vertical(&pr_flp_scroll).id("pr-flp-scroll").mode(ScrollbarMode::Always)).into_any_element()
+            div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(rf_ui::scrollbar::Scrollbar::vertical("pr-flp-scroll", &pr_flp_scroll, ScrollbarMode::Always)).into_any_element()
         }
         PermTab::FileOwners => {
             let total_bytes: u64 = state.data.owners.iter().map(|o| o.bytes).sum::<u64>().max(1);
@@ -586,7 +586,7 @@ pub fn render_perm_reporter<V: 'static>(
                     );
                 }
             }
-            div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(Scrollbar::vertical(&pr_own_scroll).id("pr-own-scroll").mode(ScrollbarMode::Always)).into_any_element()
+            div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(rf_ui::scrollbar::Scrollbar::vertical("pr-own-scroll", &pr_own_scroll, ScrollbarMode::Always)).into_any_element()
         }
         PermTab::Shares => {
             let pr_sh_scroll = ScrollHandle::new();
@@ -611,7 +611,7 @@ pub fn render_perm_reporter<V: 'static>(
                     );
                 }
             }
-            div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(Scrollbar::vertical(&pr_sh_scroll).id("pr-sh-scroll").mode(ScrollbarMode::Always)).into_any_element()
+            div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(rf_ui::scrollbar::Scrollbar::vertical("pr-sh-scroll", &pr_sh_scroll, ScrollbarMode::Always)).into_any_element()
         }
         PermTab::DirList => {
             let cb_add = on_add_dir.clone();
@@ -650,7 +650,7 @@ pub fn render_perm_reporter<V: 'static>(
                         .child(btn("pr-dl-c", "Clear", false).on_click(cx.listener(move |v, _, _, cx| cb_cl(v, cx))))
                         .child(btn("pr-dl-g", "Scan All", true).on_click(cx.listener(move |v, _, _, cx| cb_go(v, cx)))),
                 )
-                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(Scrollbar::vertical(&pr_dl_scroll).id("pr-dl-scroll").mode(ScrollbarMode::Always)))
+                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(rf_ui::scrollbar::Scrollbar::vertical("pr-dl-scroll", &pr_dl_scroll, ScrollbarMode::Always)))
                 .into_any_element()
         }
     };

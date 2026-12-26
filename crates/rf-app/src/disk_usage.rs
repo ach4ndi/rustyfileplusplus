@@ -7,19 +7,32 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::{Icon, IconName as L, tokens::icon};
+use gpui::*;
 use rf_core::classify::{Classifier, Safety};
 use rf_core::format;
 use rf_core::treemap::{Rect, squarify};
+use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 use rf_win::diskusage::{DiskScan, DiskTree, Metric};
 
 use crate::fluent_menu::{self, Item, Menu, MenuIcon};
 use crate::icons;
 use crate::t;
 use crate::theme::{self, Palette};
+
+/// Drag payload of the divider between the list and the map.
+#[derive(Clone)]
+struct ListResize;
+struct ListGhost;
+impl Render for ListGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// The least the list and the map keep.
+const LIST_MIN_W: f32 = 300.;
+const MAP_MIN_W: f32 = 200.;
 
 /// Rows in the list (the biggest ones; the treemap shows the rest by area).
 const LIST_MAX: usize = 400;
@@ -61,7 +74,7 @@ pub enum DiskEvent {
     /// Open a dedicated tool tab (e.g. Duplicates, Permissions Reporter) in a new tab.
     OpenTool(rf_core::ToolKind, PathBuf),
     /// Delete this item, asked about as in a folder (issue 2985).
-    Delete(PathBuf),
+    Delete(Vec<PathBuf>),
 }
 
 impl EventEmitter<DiskEvent> for DiskUsageView {}
@@ -154,7 +167,7 @@ pub struct DiskUsageView {
     report_sort_desc: bool,
     report_row_limit: usize,
     report_filter: String,
-    report_filter_input: Option<Entity<gpui_kit::component::input::InputState>>,
+    report_filter_input: Option<Entity<rf_ui::input::InputState>>,
     _rep_flt_sub: Option<Subscription>,
     report_cache: Option<((u32, ReportKind, Metric, usize, usize), BuiltReport)>,
     report_export_status: Option<String>,
@@ -162,8 +175,13 @@ pub struct DiskUsageView {
     classifier: Arc<Classifier>,
     /// Children of `cur`, biggest first.
     kids: Vec<u32>,
-    selected: Option<u32>,
+    /// The picked items of the analysis, in the order they were picked (Del deletes them all).
+    selected: Vec<u32>,
+    /// The row a Shift+click stretches from.
+    anchor: Option<u32>,
     hover: Option<u32>,
+    /// The list's width while its divider is dragged.
+    list_width: Option<f32>,
     /// Size of the treemap area, measured while drawing.
     area: Size<Pixels>,
     cells: Option<((u32, Metric, i32, i32), Vec<Cell>)>,
@@ -236,8 +254,10 @@ impl DiskUsageView {
             snapshot_diff: None,
             classifier,
             kids: Vec::new(),
-            selected: None,
+            selected: Vec::new(),
+            anchor: None,
             hover: None,
+            list_width: None,
             area: size(px(600.), px(400.)),
             cells: None,
             started: std::time::Instant::now(),
@@ -264,7 +284,7 @@ impl DiskUsageView {
         self.progress = (0, 0);
         self.cur = 0;
         self.kids.clear();
-        self.selected = None;
+        self.selected.clear();
         self.hover = None;
         self.cells = None;
         self.ahead.clear();
@@ -455,8 +475,8 @@ impl DiskUsageView {
             self.excluded.push(path);
             self.save_excluded();
         }
-        if self.selected == Some(id) {
-            self.selected = None;
+        if self.selected.contains(&id) {
+            self.selected.retain(|&x| x != id);
         }
         self.refresh_kids();
         cx.notify();
@@ -508,7 +528,8 @@ impl DiskUsageView {
         // a folder picked by hand: the way Back came up no longer leads anywhere
         self.ahead.clear();
         self.cur = id;
-        self.selected = None;
+        self.selected.clear();
+        self.anchor = None;
         self.refresh_kids();
         cx.notify();
     }
@@ -517,7 +538,7 @@ impl DiskUsageView {
         if let Some(p) = self.tree.as_ref().and_then(|t| t.parent(self.cur)) {
             let from = self.cur;
             self.go(p, cx);
-            self.selected = Some(from);
+            self.selected = vec![from];
         }
     }
 
@@ -573,9 +594,62 @@ impl DiskUsageView {
         } else if clicks >= 2 {
             crate::folder_view::open_in_background(t.path(id), cx);
         } else {
-            self.selected = Some(id);
+            self.selected = vec![id];
+            self.anchor = Some(id);
             cx.notify();
         }
+    }
+
+    /// A click on a row or rectangle: Ctrl picks or drops one item (a folder too, which is not entered), Shift picks the rows
+    /// from the last one picked to this one, and a plain click is `activate`.
+    fn click(&mut self, id: u32, ev: &ClickEvent, cx: &mut Context<Self>) {
+        let m = ev.modifiers();
+        if m.control {
+            self.toggle(id, cx);
+        } else if m.shift {
+            let at = |of: u32| self.kids.iter().position(|&k| k == of);
+            match (self.anchor.and_then(at), at(id)) {
+                (Some(a), Some(b)) => {
+                    self.selected = self.kids[a.min(b)..=a.max(b)].to_vec();
+                    cx.notify();
+                }
+                _ => self.toggle(id, cx),
+            }
+        } else {
+            self.activate(id, ev.click_count(), cx);
+        }
+    }
+
+    fn toggle(&mut self, id: u32, cx: &mut Context<Self>) {
+        match self.selected.iter().position(|&s| s == id) {
+            Some(i) => {
+                self.selected.remove(i);
+            }
+            None => self.selected.push(id),
+        }
+        self.anchor = Some(id);
+        cx.notify();
+    }
+
+    /// Every row of the list (Ctrl+A, and the box above the list).
+    pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {
+        if self.tab != Tab::Usage {
+            return;
+        }
+        self.selected = self.kids.iter().take(LIST_MAX).copied().collect();
+        cx.notify();
+    }
+
+    fn select_none(&mut self, cx: &mut Context<Self>) {
+        self.selected.clear();
+        cx.notify();
+    }
+
+    /// The picked items without those inside another picked one (the treemap can pick a folder and a file in it): deleting the
+    /// folder takes the file with it, and its size is counted once.
+    fn picked(&self) -> Vec<u32> {
+        let Some(t) = &self.tree else { return Vec::new() };
+        self.selected.iter().copied().filter(|&id| !self.selected.iter().any(|&other| other != id && t.lies_in(id, other))).collect()
     }
 
     fn show_in_folder(&mut self, id: u32, cx: &mut Context<Self>) {
@@ -594,10 +668,10 @@ impl DiskUsageView {
         }
     }
 
-    /// What Del deletes here: the selected item, while the tab that shows it is in front.
-    pub(crate) fn selected_path(&self) -> Option<PathBuf> {
-        let t = self.tree.as_ref().filter(|_| self.tab == Tab::Usage)?;
-        self.selected.map(|id| t.path(id))
+    /// What Del deletes here: the selected items, while the tab that shows them is in front.
+    pub(crate) fn selected_paths(&self) -> Vec<PathBuf> {
+        let Some(t) = self.tree.as_ref().filter(|_| self.tab == Tab::Usage) else { return Vec::new() };
+        self.picked().into_iter().map(|id| t.path(id)).collect()
     }
 
     /// These are gone from the disk: they leave the analysis, and their sizes the folders above them, without a new scan.
@@ -615,7 +689,8 @@ impl DiskUsageView {
             t.remove(id);
         }
         self.ahead.clear();
-        self.selected = None;
+        self.selected.clear();
+        self.anchor = None;
         self.hover = None;
         self.refresh_kids();
         cx.notify();
@@ -624,7 +699,11 @@ impl DiskUsageView {
     fn context_menu(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = &self.tree else { return };
         let is_dir = t.is_dir(id);
-        self.selected = Some(id);
+        // the menu of a picked item is the whole selection's; of another one, that item's alone
+        if !self.selected.contains(&id) {
+            self.selected = vec![id];
+            self.anchor = Some(id);
+        }
         cx.notify();
         let me = cx.entity().downgrade();
         let mut items = Vec::new();
@@ -641,7 +720,6 @@ impl DiskUsageView {
                 let _ = me.update(cx, |v, cx| v.open_in_new_tab(id, cx));
             }));
         }
-        let path = t.path(id);
         items.push(Item::action(t!("Klasörde göster"), MenuIcon::Lucide(L::FolderSearch), {
             let me = me.clone();
             move |_, cx| {
@@ -649,7 +727,7 @@ impl DiskUsageView {
             }
         }));
         if id != self.cur {
-            items.push(Item::action("Exclude", MenuIcon::Lucide(L::FolderMinus), {
+            items.push(Item::action("Exclude", MenuIcon::Lucide(L::Folder), {
                 let me = me.clone();
                 move |_, cx| {
                     let _ = me.update(cx, |v, cx| v.exclude_item(id, cx));
@@ -658,7 +736,7 @@ impl DiskUsageView {
         }
         items.push(Item::Separator);
         let delete = Item::action(t!("Sil"), MenuIcon::Lucide(L::Trash), move |_, cx| {
-            let _ = me.update(cx, |_, cx| cx.emit(DiskEvent::Delete(path.clone())));
+            let _ = me.update(cx, |v, cx| cx.emit(DiskEvent::Delete(v.selected_paths())));
         });
         items.push(delete.hint("Del"));
         fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
@@ -721,6 +799,24 @@ fn build_cells(t: &DiskTree, m: Metric, kids: &[u32], w: f32, h: f32) -> Vec<Cel
     out
 }
 
+/// A check box as the file list draws it: ticked, a dash (some of the rows), or empty.
+fn check_box(id: impl Into<ElementId>, on: bool, some: bool, p: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(16.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .border_1()
+        .cursor_pointer()
+        .when(on || some, |d| d.bg(p.accent).border_color(p.accent))
+        .when(!on && !some, |d| d.bg(p.card_bg).border_color(p.text_tertiary))
+        .when(on, |d| d.child(Icon::new(L::Check).size(px(11.)).text_color(p.accent_text)))
+        .when(some, |d| d.child(Icon::new(L::Minus).size(px(11.)).text_color(p.accent_text)))
+}
+
 fn category_of(t: &DiskTree, id: u32) -> icons::Category {
     if t.is_dir(id) {
         return icons::Category::Folder;
@@ -763,7 +859,7 @@ impl Render for DiskUsageView {
             let label = if i == 0 { root_name.clone() } else { t.name(c).to_string() };
             let last = i + 1 == crumbs.len();
             if i > 0 {
-                path_row = path_row.child(Icon::new(L::ChevronRight).size(px(12.)).text_color(p.text_tertiary));
+                path_row = path_row.child(Icon::new(L::ChevronRight).size(icon::XS).text_color(p.text_tertiary));
             }
             path_row = path_row.child(
                 div()
@@ -787,7 +883,7 @@ impl Render for DiskUsageView {
             .justify_center()
             .rounded(theme::RADIUS_SM)
             .when(can_up, |d| d.cursor_pointer().hover(|s| s.bg(p.hover)).on_click(cx.listener(|v, _, _, cx| v.up(cx))))
-            .child(Icon::new(L::ArrowUp).size(px(16.)).text_color(if can_up { p.text } else { p.text_tertiary }));
+            .child(Icon::new(L::ArrowUp).size(icon::MD).text_color(if can_up { p.text } else { p.text_tertiary }));
         let seg = |id: &'static str, label: &'static str, m: Metric| {
             let on = metric == m;
             div()
@@ -1173,7 +1269,7 @@ impl Render for DiskUsageView {
                                     .flex_shrink_0()
                                     .h_full()
                                     .child(legend_c)
-                                    .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.legend_scroll).id("du-cpie-scroll").mode(gpui_kit::component::scroll::ScrollbarMode::Always)),
+                                    .child(rf_ui::scrollbar::Scrollbar::vertical("du-cpie-scroll", &self.legend_scroll, rf_ui::scrollbar::ScrollbarMode::Always)),
                             ),
                     )
                     .into_any_element();
@@ -1342,7 +1438,7 @@ impl Render for DiskUsageView {
                                     v.sunburst_hover = None;
                                     cx.notify();
                                 } else {
-                                    v.selected = Some(sl.id);
+                                    v.selected = vec![sl.id];
                                     cx.notify();
                                 }
                             }
@@ -1438,7 +1534,7 @@ impl Render for DiskUsageView {
                                 v.sunburst_anim_start = Some(std::time::Instant::now());
                                 v.sunburst_hover = None;
                             } else {
-                                v.selected = Some(sid);
+                                v.selected = vec![sid];
                             }
                             cx.notify();
                         }))
@@ -1561,7 +1657,7 @@ impl Render for DiskUsageView {
                                 .flex_shrink_0()
                                 .h_full()
                                 .child(legend)
-                                .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.legend_scroll).id("du-sb-scroll").mode(gpui_kit::component::scroll::ScrollbarMode::Always)),
+                                .child(rf_ui::scrollbar::Scrollbar::vertical("du-sb-scroll", &self.legend_scroll, rf_ui::scrollbar::ScrollbarMode::Always)),
                         ),
                 )
                 .child(basket_bar)
@@ -1571,7 +1667,7 @@ impl Render for DiskUsageView {
         // ---- File Reporter tab (modular folderanalyze::reporter with TOTALS row & proportional bar)
         if tab == Tab::Report {
             if self.report_filter_input.is_none() {
-                use gpui_kit::component::input::{InputEvent, InputState};
+                use rf_ui::input::{InputEvent, InputState};
                 let inp = cx.new(|cx| InputState::new(window, cx).placeholder("Filter report rows (name or path)…"));
                 let sub = cx.subscribe_in(&inp, window, |v: &mut Self, i, ev: &InputEvent, _, cx| {
                     if matches!(ev, InputEvent::Change) {
@@ -1621,7 +1717,7 @@ impl Render for DiskUsageView {
                     .items_center()
                     .border_b_1()
                     .border_color(p.divider)
-                    .child(div().w(px(280.)).child(gpui_kit::component::input::Input::new(inp)))
+                    .child(div().w(px(280.)).child(crate::text_menu::input(inp)))
                     .when_some(snap_banner, |d, msg| {
                         d.child(div().text_xs().text_color(p.accent).child(msg))
                             .child(
@@ -1838,7 +1934,7 @@ impl Render for DiskUsageView {
                         .flex_1()
                         .min_h_0()
                         .child(bars)
-                        .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.bars_scroll).id("du-bars-scroll").mode(gpui_kit::component::scroll::ScrollbarMode::Always)),
+                        .child(rf_ui::scrollbar::Scrollbar::vertical("du-bars-scroll", &self.bars_scroll, rf_ui::scrollbar::ScrollbarMode::Always)),
                 )
                 .into_any_element();
         }
@@ -1928,7 +2024,7 @@ impl Render for DiskUsageView {
                         .flex_1()
                         .min_h_0()
                         .child(body)
-                        .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.save_scroll).id("du-save-scroll").mode(gpui_kit::component::scroll::ScrollbarMode::Always)),
+                        .child(rf_ui::scrollbar::Scrollbar::vertical("du-save-scroll", &self.save_scroll, rf_ui::scrollbar::ScrollbarMode::Always)),
                 )
                 .into_any_element();
         }
@@ -2032,7 +2128,7 @@ impl Render for DiskUsageView {
                         .flex_1()
                         .min_h_0()
                         .child(body)
-                        .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.excl_scroll).id("du-excl-scroll").mode(gpui_kit::component::scroll::ScrollbarMode::Always)),
+                        .child(rf_ui::scrollbar::Scrollbar::vertical("du-excl-scroll", &self.excl_scroll, rf_ui::scrollbar::ScrollbarMode::Always)),
                 )
                 .into_any_element();
         }
@@ -2145,6 +2241,8 @@ impl Render for DiskUsageView {
                     .child(div().w(px(64.)).flex_shrink_0().text_right().child("%"))
                     .child(div().w(px(54.)).flex_shrink_0().text_right().child("Files")),
             );
+        let images = crate::look::LookManager::images(cx);
+        let folder = t.path(cur);
         let mut list = v_flex().id("du-list").size_full().overflow_y_scroll().track_scroll(&self.list_scroll).p_1();
         let list_limit = if du_cfg.list_max_items == 0 { usize::MAX } else { du_cfg.list_max_items };
         for (i, &id) in self.kids.iter().take(list_limit).enumerate() {
@@ -2158,7 +2256,8 @@ impl Render for DiskUsageView {
             {
                 continue;
             }
-            let sel = self.selected == Some(id);
+            let sel = self.selected.contains(&id);
+            let real = images.update(cx, |c, cx| c.path_icon(folder.join(t.name(id)), cx));
             let hov = self.hover == Some(id);
             let safety_badge = cls.safety.map(|sv| {
                 let col = match sv {
@@ -2189,13 +2288,26 @@ impl Render for DiskUsageView {
                             cx.notify();
                         }
                     }))
-                    .on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| v.activate(id, ev.click_count(), cx)))
+                    .on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| v.click(id, ev, cx)))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |v, _, window, cx| v.context_menu(id, window, cx)))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, _, cx| v.open_in_new_tab(id, cx)))
-                    .child(Icon::new(icons::icon_for(cat)).size(px(16.)).text_color(theme::kind_color(cat, p.dark)))
+                    .child(
+                        check_box(("du-chk", i), sel, false, &p)
+                            // (the press is the box's alone: the row under it would enter the folder)
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |v, _: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                v.toggle(id, cx);
+                            }))
+                            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                    )
+                    .child(match real {
+                        Some(picture) => img(picture).size(px(16.)).flex_shrink_0().into_any_element(),
+                        None => Icon::new(icons::icon_for(cat)).size(icon::MD).text_color(theme::kind_color(cat, p.dark)).into_any_element(),
+                    })
                     .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(t.name(id).to_string()))
                     .when_some(safety_badge, |d, b| d.child(b))
-                    .child(div().w(px(76.)).flex_shrink_0().text_right().text_color(p.text_secondary).child(format::size(w)))
+                    // (at least this wide: Arabic's "99.9 ميغابايت" needs more and would wrap into a second line)
+                    .child(div().min_w(px(76.)).flex_shrink_0().text_right().whitespace_nowrap().text_color(p.text_secondary).child(format::size(w)))
                     .child(
                         div()
                             .w(px(64.))
@@ -2217,10 +2329,53 @@ impl Render for DiskUsageView {
             list = list.child(div().p_4().text_sm().text_color(p.text_tertiary).child(t!("Bu klasör boş")));
         }
 
+        // ---- the bar above the list: every row at once, and what is picked
+        let picked = self.picked();
+        let picked_weight: u64 = picked.iter().map(|&id| t.weight(id, metric)).sum();
+        let shown = self.kids.len().min(LIST_MAX);
+        let all = shown > 0 && self.kids.iter().take(LIST_MAX).all(|k| self.selected.contains(k));
+        let any = !self.selected.is_empty();
+        let select_bar = h_flex()
+            .px_3()
+            .py_1()
+            .gap_2()
+            .items_center()
+            .border_b_1()
+            .border_color(p.divider)
+            .text_sm()
+            .child(
+                check_box("du-chk-all", all, any && !all, &p).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |v, _: &MouseDownEvent, _, cx| if all { v.select_none(cx) } else { v.select_all(cx) }),
+                ),
+            )
+            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(p.text_secondary).child(if any {
+                format!("{}  ·  {}", crate::i18n::items_selected(picked.len()), format::size(picked_weight))
+            } else {
+                t!("Tümünü seç").to_string()
+            }))
+            .when(any, |d| {
+                d.child(
+                    h_flex()
+                        .id("du-delete")
+                        .px_2()
+                        .py_0p5()
+                        .gap_1()
+                        .items_center()
+                        .rounded(theme::RADIUS_SM)
+                        .bg(p.pressed)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.hover))
+                        .child(Icon::new(L::Trash).size(px(13.)))
+                        .child(t!("Sil"))
+                        .on_click(cx.listener(|v, _, _, cx| cx.emit(DiskEvent::Delete(v.selected_paths())))),
+                )
+            });
+
         // ---- treemap
         let (aw, ah) = (f32::from(self.area.width), f32::from(self.area.height));
         let hover = self.hover;
-        let selected = self.selected;
+        let selected = self.selected.clone();
         let dark = p.dark;
         let accent = p.accent;
         // Derive a cohesive colorful palette from the active theme's accent hue + semantic kind colors.
@@ -2250,7 +2405,7 @@ impl Render for DiskUsageView {
         for (i, &(id, r, head, nested)) in cells.iter().enumerate() {
             let is_dir = t.is_dir(id);
             let cat = category_of(t, id);
-            let lit = hover == Some(id) || selected == Some(id);
+            let lit = hover == Some(id) || selected.contains(&id);
             let base = if is_dir {
                 tile_color(id, head, lit)
             } else {
@@ -2276,7 +2431,7 @@ impl Render for DiskUsageView {
                     } else if is_dir && !nested {
                         p.border
                     } else {
-                        gpui_kit::transparent_black()
+                        gpui::transparent_black()
                     })
                 })
                 .cursor_pointer()
@@ -2287,26 +2442,27 @@ impl Render for DiskUsageView {
                         cx.notify();
                     }
                 }))
-                .on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| v.activate(id, ev.click_count(), cx)))
+                .on_click(cx.listener(move |v, ev: &ClickEvent, _, cx| v.click(id, ev, cx)))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |v, _, window, cx| v.context_menu(id, window, cx)))
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, _, cx| v.open_in_new_tab(id, cx)));
             // a folder's body sits behind its children: only its strip and the empty part take
             // clicks, which is the same folder either way
             let label_color = if is_dir { p.text } else { gpui::white() };
             let weight = t.weight(id, metric);
-            let share = t.parent(id).map(|up| t.weight(up, metric)).and_then(|whole| share_text(weight, whole));
+            let share = || t.parent(id).and_then(|up| share_text(weight, t.weight(up, metric)));
             // a folder shows its size and share after its name as far as they fit, the share first to go (issue 1217); the strip is
             // semibold, measured in the regular weight, hence the slack
-            let fits = |room: f32| {
+            let fits = |room: f32, share: Option<&str>| {
                 let (name, size) = (measure(t.name(id)), measure(&format::size(weight)));
-                label_parts(name + 4., size, share.as_deref().map_or(f32::INFINITY, measure), 6., room)
+                label_parts(name + 4., size, share.map_or(f32::INFINITY, measure), 6., room)
             };
             if head {
-                let (_, with_share) = fits(r.w - 12.);
+                let share = share();
+                let (_, with_share) = fits(r.w - 12., share.as_deref());
                 cell = cell.px_1p5().flex().items_center().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(label_color).whitespace_nowrap().child(div().min_w_0().overflow_hidden().text_ellipsis().child(t.name(id).to_string()))
                     // (the size keeps its room: in a narrow column it was the part cut off, issue 1217)
                     .child(div().flex_shrink_0().ml_1p5().child(format::size(weight)))
-                    .when_some(share.clone().filter(|_| with_share), |d, s| d.child(div().flex_shrink_0().ml_1p5().opacity(0.7).child(s)));
+                    .when_some(share.filter(|_| with_share), |d, s| d.child(div().flex_shrink_0().ml_1p5().opacity(0.7).child(s)));
             } else if !is_dir && r.w > 44. && r.h > 20. {
                 // the size first and the name under it when there is room: a small tile showed a cut name and no size (issue 1217)
                 let two = r.h > 36.;
@@ -2319,7 +2475,8 @@ impl Render for DiskUsageView {
             } else if is_dir && !head && !cells.iter().any(|&(i2, _, h2, _)| h2 && i2 == id) && r.w > 44. && r.h > 20. {
                 // a folder without room for its children (or one inside another folder): its name, and its size and share when they fit
                 // (issue 1217: a 40 px high folder read just "z")
-                let (with_size, with_share) = fits(r.w - 10.);
+                let share = share();
+                let (with_size, with_share) = fits(r.w - 10., share.as_deref());
                 cell = cell
                     .p_1()
                     .flex()
@@ -2329,14 +2486,19 @@ impl Render for DiskUsageView {
                     .whitespace_nowrap()
                     .child(div().min_w_0().overflow_hidden().text_ellipsis().child(t.name(id).to_string()))
                     .when(with_size, |d| d.child(div().flex_shrink_0().ml_1p5().child(format::size(weight))))
-                    .when_some(share.clone().filter(|_| with_share), |d, s| d.child(div().flex_shrink_0().ml_1p5().opacity(0.7).child(s)));
+                    .when_some(share.filter(|_| with_share), |d, s| d.child(div().flex_shrink_0().ml_1p5().opacity(0.7).child(s)));
             }
             // every tile tells its name, size and share of its folder under the pointer, however small it is (issue 1217)
-            let tip = match share {
-                Some(share) => format!("{}\n{}  ·  {share}", t.name(id), format::size(weight)),
-                None => format!("{}\n{}", t.name(id), format::size(weight)),
-            };
-            cell = cell.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx));
+            // Keep the scan free to change in place. Only the hovered tile needs its text.
+            let tree = Arc::downgrade(t);
+            cell = cell.tooltip(move |_, cx| {
+                let Some(t) = tree.upgrade() else { return cx.new(|_| gpui::EmptyView).into() };
+                let tip = match t.parent(id).and_then(|up| share_text(weight, t.weight(up, metric))) {
+                    Some(share) => format!("{}\n{}  ·  {share}", t.name(id), format::size(weight)),
+                    None => format!("{}\n{}", t.name(id), format::size(weight)),
+                };
+                rf_ui::tooltip::text(tip, cx)
+            });
             map = map.child(cell);
         }
         let this = cx.entity();
@@ -2360,11 +2522,11 @@ impl Render for DiskUsageView {
         .size_full();
 
         // ---- footer: what is under the pointer + DiskRoot explanation
-        let focus = hover.or(selected).unwrap_or(cur);
+        let focus = hover.or(selected.last().copied()).unwrap_or(cur);
         let foot = {
             let path = t.path(focus);
             let cls = classifier.classify(&path, t.is_dir(focus));
-            let mut s = format!("{}  ·  {}", path.to_string_lossy(), format::size(t.weight(focus, metric)));
+            let mut s = format!("{}  ·  {}", path.to_string_lossy(), crate::rtl::size_after_name(&format::size(t.weight(focus, metric))));
             if t.is_dir(focus) {
                 s.push_str(&format!("  ·  {}", format!("{} {}", count(t.files(focus) as u64), t!("dosya"))));
             }
@@ -2415,7 +2577,7 @@ impl Render for DiskUsageView {
                 let w = t.weight(id, metric);
                 let pct = if total > 0 { (w as f64 * 100.0 / total as f64).round() as f32 } else { 0.0 };
                 let bar_frac = if total > 0 { (w as f64 / total as f64).clamp(0.0, 1.0) as f32 } else { 0.0 };
-                let sel = self.selected == Some(id);
+                let sel = self.selected.contains(&id);
                 let name = t.name(id).to_string();
                 let icon_col: Hsla = if is_dir { p.accent } else { p.text_secondary };
                 let files_txt = if is_dir { count(t.files(id) as u64) } else { String::new() };
@@ -2452,7 +2614,7 @@ impl Render for DiskUsageView {
                         .on_mouse_down(MouseButton::Right, cx.listener(move |v, _, window, cx| v.context_menu(id, window, cx)))
                         .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, _, cx| v.open_in_new_tab(id, cx)))
                         .on_click(cx.listener(move |v, _, _, cx| {
-                            v.selected = Some(id);
+                            v.selected = vec![id];
                             if is_dir {
                                 if !v.tree_expanded.remove(&id) {
                                     v.tree_expanded.insert(id);
@@ -2497,7 +2659,7 @@ impl Render for DiskUsageView {
                         .flex_1()
                         .min_h_0()
                         .child(rows)
-                        .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.tree_scroll).id("du-tree-scroll").mode(gpui_kit::component::scroll::ScrollbarMode::Always)),
+                        .child(rf_ui::scrollbar::Scrollbar::vertical("du-tree-scroll", &self.tree_scroll, rf_ui::scrollbar::ScrollbarMode::Always)),
                 )
                 .into_any_element()
         });
@@ -2517,16 +2679,42 @@ impl Render for DiskUsageView {
                         let pane = v_flex()
                             .h_full()
                             .when_some(list_hdr.take(), |p, h| p.child(h))
+                            .child(select_bar)
                             .child(
                                 div()
                                     .relative()
                                     .flex_1()
                                     .min_h_0()
                                     .child(list)
-                                    .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.list_scroll).id("du-list-scroll").mode(gpui_kit::component::scroll::ScrollbarMode::Always)),
+                                    .child(rf_ui::scrollbar::Scrollbar::vertical("du-list-scroll", &self.list_scroll, rf_ui::scrollbar::ScrollbarMode::Always)),
                             );
                         if show_map {
-                            d.child(pane.w(px(480.)).flex_shrink_0().border_r_1().border_color(p.divider))
+                            d.on_drag_move(cx.listener(|v, e: &DragMoveEvent<ListResize>, _, cx| {
+                                let wanted = f32::from(e.event.position.x - e.bounds.left());
+                                let most = (f32::from(e.bounds.size.width) - MAP_MIN_W).max(LIST_MIN_W);
+                                let width = wanted.clamp(LIST_MIN_W, most).round();
+                                if v.list_width != Some(width) {
+                                    v.list_width = Some(width);
+                                    cx.notify();
+                                }
+                            }))
+                            .on_drop(cx.listener(|v, _: &ListResize, _, cx| {
+                                if let Some(width) = v.list_width.take() {
+                                    crate::settings::update(cx, |s| s.disk_list_width = width);
+                                }
+                            }))
+                            .child(pane.w(px(self.list_width.unwrap_or(cx.global::<crate::settings::Settings>().disk_list_width))).flex_shrink_0().border_r_1().border_color(p.divider))
+                            .child(
+                                div()
+                                    .id("du-divider")
+                                    .w(px(5.))
+                                    .ml(px(-3.))
+                                    .flex_shrink_0()
+                                    .h_full()
+                                    .cursor_col_resize()
+                                    .hover(|s| s.bg(p.accent))
+                                    .on_drag(ListResize, |_, _, _, cx| cx.new(|_| ListGhost)),
+                            )
                         } else {
                             d.child(pane.flex_1().min_w_0())
                         }
@@ -2594,7 +2782,7 @@ impl Render for DiskUsageView {
                         })))
                         .child(foot_btn("du-ft-del", "Delete").on_click(cx.listener(move |v, _, _, cx| {
                             if let Some(tr) = v.tree.as_ref() {
-                                cx.emit(DiskEvent::Delete(tr.path(focus)));
+                                cx.emit(DiskEvent::Delete(vec![tr.path(focus)]));
                             }
                         })))
                     })

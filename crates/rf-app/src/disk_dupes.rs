@@ -9,15 +9,14 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::{Icon, IconName as L};
+use gpui::*;
+use rf_ui::input::{Input, InputState};
 use rf_core::folderanalyze::dupes_config::{
     BottomTab, DuplicateOptions, LinkKind, ProcessAction, relative_subpath, unique_dest_path,
 };
 use rf_core::format;
+use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 use rf_win::duplicates::{Dup, DupScan, Outcome, Phase};
 
 use crate::disk_usage::{DiskEvent, DiskUsageView};
@@ -903,7 +902,7 @@ impl DupesView {
         let items = vec![
             Item::sub(
                 "Mark by Position",
-                MenuIcon::Lucide(L::ListOrdered),
+                MenuIcon::Lucide(L::ListTree),
                 vec![
                     rule_item("Mark All Except First", SmartRule::ExceptFirst),
                     rule_item("Mark All Except Last", SmartRule::ExceptLast),
@@ -954,7 +953,7 @@ impl DupesView {
             ),
             Item::sub(
                 "Mark by Size",
-                MenuIcon::Lucide(L::Scale),
+                MenuIcon::Lucide(L::Gauge),
                 vec![
                     rule_item("Mark Largest (by Size) in Each Group", SmartRule::KeepSmallest),
                     rule_item("Mark Smallest (by Size) in Each Group", SmartRule::KeepLargest),
@@ -1803,7 +1802,7 @@ impl DupesView {
                         d.child(
                             h_flex()
                                 .gap_2()
-                                .child(div().flex_1().child(Input::new(&inp)))
+                                .child(div().flex_1().child(crate::text_menu::input(&inp)))
                                 .child(btn("dex-add-p", p, "Add", false, true).on_click(cx.listener(|v, _, window, cx| {
                                     if let Some(inp) = v.exclude_pattern_input.clone() {
                                         let txt = inp.read(cx).value().to_string();
@@ -1837,7 +1836,7 @@ impl DupesView {
                         d.child(
                             h_flex()
                                 .gap_2()
-                                .child(div().flex_1().child(Input::new(&inp)))
+                                .child(div().flex_1().child(crate::text_menu::input(&inp)))
                                 .child(btn("dex-add-e", p, "Add", false, true).on_click(cx.listener(|v, _, window, cx| {
                                     if let Some(inp) = v.exclude_ext_input.clone() {
                                         let txt = inp.read(cx).value().to_string();
@@ -2961,9 +2960,7 @@ impl DupesView {
                         .p_1(),
                 )
                 .child(
-                    gpui_kit::component::scroll::Scrollbar::vertical(&self.scroll)
-                        .id("dup-rows-scroll")
-                        .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                    rf_ui::scrollbar::Scrollbar::list("dup-rows-scroll", &self.scroll, rf_ui::scrollbar::ScrollbarMode::Always),
                 )
                 .into_any_element()
         } else {

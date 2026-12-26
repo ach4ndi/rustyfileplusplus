@@ -5,11 +5,11 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::input::{Input, InputState};
+use rf_ui::scrollbar::{Scrollbar, ScrollbarMode};
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_core::folderanalyze::monitor_config::FolderMonitorConfig;
 use rf_win::folderanalyze::monitor::{MonitorEvent, MonitorEventKind, MonitorHandle};
 
@@ -277,7 +277,7 @@ pub fn render_folder_monitor<V: 'static>(
         .child(btn("fm-clr", "Clear Log", false).on_click(cx.listener(move |v, _, _, cx| cb_clr(v, cx))))
         .child(btn("fm-exp", "Export CSV", false).on_click(cx.listener(move |v, _, _, cx| cb_exp(v, cx))))
         .when_some(state.search_input.clone(), |d, inp| {
-            d.child(div().w(px(220.)).child(Input::new(&inp)))
+            d.child(div().w(px(220.)).child(crate::text_menu::input(&inp)))
         });
 
     let body: AnyElement = match state.sub_tab {
@@ -317,7 +317,7 @@ pub fn render_folder_monitor<V: 'static>(
                             .hover(|s| s.bg(p.hover))
                             .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                                 use crate::fluent_menu::{self, Item, Menu, MenuIcon};
-                                use gpui_kit::assets::IconName as L;
+                                use rf_ui::IconName as L;
                                 let p_open = PathBuf::from(&ev_path);
                                 let p_tab = PathBuf::from(&ev_path);
                                 let p_cp = ev_path.clone();
@@ -341,7 +341,7 @@ pub fn render_folder_monitor<V: 'static>(
                     );
                 }
             }
-            let list_wrap = div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(Scrollbar::vertical(&ev_scroll).id("fm-rows-scroll").mode(ScrollbarMode::Always));
+            let list_wrap = div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(rf_ui::scrollbar::Scrollbar::vertical("fm-rows-scroll", &ev_scroll, ScrollbarMode::Always));
             v_flex().flex_1().min_h_0().child(filter_bar).child(list_wrap).into_any_element()
         }
         MonitorSubTab::FolderList => {
@@ -381,7 +381,7 @@ pub fn render_folder_monitor<V: 'static>(
                         .border_color(p.divider)
                         .child(btn("fm-dl-cl", "Clear List", false).on_click(cx.listener(move |v, _, _, cx| cb_cl(v, cx)))),
                 )
-                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(Scrollbar::vertical(&dir_scroll).id("fm-dirs-scroll").mode(ScrollbarMode::Always)))
+                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(rf_ui::scrollbar::Scrollbar::vertical("fm-dirs-scroll", &dir_scroll, ScrollbarMode::Always)))
                 .into_any_element()
         }
     };
