@@ -172,6 +172,17 @@ pub struct ComicViewerConfig {
     pub reading_direction: ReadingDirection,
     pub sort_pages_natural: bool,
     pub show_page_sidebar: bool,
+    pub auto_save_toolbar: bool,
+    pub wheel_debounce_ms: u64,
+    pub wheel_invert: bool,
+    pub wheel_step_spread: bool,
+    pub click_zones_enabled: bool,
+    pub cover_alone_in_double: bool,
+    pub remember_progress: bool,
+    pub loop_pages: bool,
+    pub loupe_zoom: f32,
+    pub webtoon_gap_px: u32,
+    pub filter_mode: ComicFilter,
 }
 
 impl Default for ComicViewerConfig {
@@ -183,8 +194,227 @@ impl Default for ComicViewerConfig {
             reading_direction: ReadingDirection::LeftToRight,
             sort_pages_natural: true,
             show_page_sidebar: true,
+            auto_save_toolbar: true,
+            wheel_debounce_ms: 120,
+            wheel_invert: false,
+            wheel_step_spread: false,
+            click_zones_enabled: true,
+            cover_alone_in_double: true,
+            remember_progress: true,
+            loop_pages: false,
+            loupe_zoom: 2.5,
+            webtoon_gap_px: 8,
+            filter_mode: ComicFilter::Normal,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ComicFilter {
+    #[default]
+    Normal,
+    Warm,
+    HighContrast,
+    Invert,
+}
+
+impl ComicFilter {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Warm => "Warm",
+            Self::HighContrast => "Contrast",
+            Self::Invert => "Invert",
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            Self::Normal => Self::Warm,
+            Self::Warm => Self::HighContrast,
+            Self::HighContrast => Self::Invert,
+            Self::Invert => Self::Normal,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum EpubFontFamily {
+    #[default]
+    Serif,
+    Sans,
+    Mono,
+}
+
+impl EpubFontFamily {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Serif => "Serif",
+            Self::Sans => "Sans",
+            Self::Mono => "Mono",
+        }
+    }
+    pub fn font_name(self) -> &'static str {
+        match self {
+            Self::Serif => "Georgia",
+            Self::Sans => "Segoe UI",
+            Self::Mono => "Consolas",
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            Self::Serif => Self::Sans,
+            Self::Sans => Self::Mono,
+            Self::Mono => Self::Serif,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum HighlightColor {
+    #[default]
+    Yellow,
+    Green,
+    Blue,
+    Pink,
+    Purple,
+}
+
+impl HighlightColor {
+    pub const ALL: [Self; 5] = [Self::Yellow, Self::Green, Self::Blue, Self::Pink, Self::Purple];
+    pub fn rgba_u32(self) -> u32 {
+        match self {
+            Self::Yellow => 0xfef08a44,
+            Self::Green => 0x86efac44,
+            Self::Blue => 0x93c5fd44,
+            Self::Pink => 0xf9a8d444,
+            Self::Purple => 0xd8b4fe44,
+        }
+    }
+    pub fn dot_rgb(self) -> u32 {
+        match self {
+            Self::Yellow => 0xfacc15,
+            Self::Green => 0x4ade80,
+            Self::Blue => 0x60a5fa,
+            Self::Pink => 0xf472b6,
+            Self::Purple => 0xc084fc,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EpubAnnotation {
+    pub chapter_index: usize,
+    pub chapter_title: String,
+    pub paragraph_index: usize,
+    pub quote: String,
+    pub note: String,
+    pub color: HighlightColor,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EpubAnnotationsStore {
+    pub books: BTreeMap<String, Vec<EpubAnnotation>>,
+}
+
+impl EpubAnnotationsStore {
+    pub fn load(config_dir: &Path) -> Self {
+        let p = config_dir.join("epub_annotations.json");
+        std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+    pub fn save(&self, config_dir: &Path) {
+        let _ = std::fs::create_dir_all(config_dir);
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(config_dir.join("epub_annotations.json"), json);
+        }
+    }
+    pub fn get(&self, book_path: &Path) -> Vec<EpubAnnotation> {
+        self.books.get(&book_path.to_string_lossy().into_owned()).cloned().unwrap_or_default()
+    }
+    pub fn set(&mut self, book_path: &Path, items: Vec<EpubAnnotation>) {
+        let key = book_path.to_string_lossy().into_owned();
+        if items.is_empty() {
+            self.books.remove(&key);
+        } else {
+            self.books.insert(key, items);
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ReadingProgress {
+    pub chapter_or_page: usize,
+    pub spread_page: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReadingProgressStore {
+    pub items: BTreeMap<String, ReadingProgress>,
+}
+
+impl ReadingProgressStore {
+    pub fn load(config_dir: &Path) -> Self {
+        let p = config_dir.join("reading_progress.json");
+        std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+    pub fn save(&self, config_dir: &Path) {
+        let _ = std::fs::create_dir_all(config_dir);
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(config_dir.join("reading_progress.json"), json);
+        }
+    }
+    pub fn get(&self, path: &Path) -> Option<ReadingProgress> {
+        self.items.get(&path.to_string_lossy().into_owned()).cloned()
+    }
+    pub fn set(&mut self, path: &Path, progress: ReadingProgress) {
+        self.items.insert(path.to_string_lossy().into_owned(), progress);
+    }
+}
+
+/// Group paragraph indices into balanced 2-column book spreads `(left_col, right_col)`.
+pub fn paginate_paragraphs_2col(paragraphs: &[String], chars_per_col: usize) -> Vec<(Vec<usize>, Vec<usize>)> {
+    let cap = chars_per_col.max(250);
+    let mut cols: Vec<Vec<usize>> = Vec::new();
+    let mut cur_col: Vec<usize> = Vec::new();
+    let mut cur_chars = 0usize;
+    for (idx, p) in paragraphs.iter().enumerate() {
+        let plen = p.chars().count().max(40);
+        if !cur_col.is_empty() && cur_chars + plen > cap {
+            cols.push(std::mem::take(&mut cur_col));
+            cur_chars = 0;
+        }
+        cur_col.push(idx);
+        cur_chars += plen;
+    }
+    if !cur_col.is_empty() {
+        cols.push(cur_col);
+    }
+    if cols.is_empty() {
+        return vec![(Vec::new(), Vec::new())];
+    }
+    let mut spreads = Vec::with_capacity((cols.len() + 1) / 2);
+    for pair in cols.chunks(2) {
+        let left = pair[0].clone();
+        let right = pair.get(1).cloned().unwrap_or_default();
+        spreads.push((left, right));
+    }
+    spreads
+}
+
+/// Pure debounce helper ensuring one mouse-wheel flick steps strictly 1 page per cooldown window.
+pub fn should_step_page(elapsed_ms: Option<u128>, cooldown_ms: u64, dy: f32, invert: bool) -> Option<isize> {
+    if dy.abs() < 0.01 {
+        return None;
+    }
+    if let Some(el) = elapsed_ms {
+        if el < cooldown_ms as u128 {
+            return None;
+        }
+    }
+    let forward = if invert { dy > 0.0 } else { dy < 0.0 };
+    Some(if forward { 1 } else { -1 })
 }
 
 impl ComicViewerConfig {
@@ -210,6 +440,14 @@ pub struct EpubViewerConfig {
     pub font_size_px: u32,
     pub show_toc_sidebar: bool,
     pub theme: ReflowTheme,
+    pub auto_save_toolbar: bool,
+    pub line_height_pct: u32,
+    pub max_width_px: u32,
+    pub show_reading_time: bool,
+    pub remember_progress: bool,
+    pub spread_2col: bool,
+    pub font_family: EpubFontFamily,
+    pub show_footer_progress: bool,
 }
 
 impl Default for EpubViewerConfig {
@@ -219,6 +457,14 @@ impl Default for EpubViewerConfig {
             font_size_px: 16,
             show_toc_sidebar: true,
             theme: ReflowTheme::Dark,
+            auto_save_toolbar: true,
+            line_height_pct: 160,
+            max_width_px: 760,
+            show_reading_time: true,
+            remember_progress: true,
+            spread_2col: false,
+            font_family: EpubFontFamily::Serif,
+            show_footer_progress: true,
         }
     }
 }
@@ -618,5 +864,16 @@ mod tests {
         assert!(txt.contains("Hello & world!"));
         assert!(txt.contains("Next — line."));
         assert!(!txt.contains("body{}"));
+    }
+
+    #[test]
+    fn paginate_2col_and_progress_store_work() {
+        let paras = vec!["a".repeat(200), "b".repeat(200), "c".repeat(200), "d".repeat(200)];
+        let spreads = paginate_paragraphs_2col(&paras, 250);
+        assert_eq!(spreads.len(), 2);
+        let mut store = ReadingProgressStore::default();
+        let p = Path::new("C:\\books\\dune.epub");
+        store.set(p, ReadingProgress { chapter_or_page: 4, spread_page: 2 });
+        assert_eq!(store.get(p).unwrap().chapter_or_page, 4);
     }
 }

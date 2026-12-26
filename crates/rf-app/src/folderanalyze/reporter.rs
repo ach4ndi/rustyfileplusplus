@@ -14,8 +14,6 @@ use rf_win::diskusage::{DiskTree, Metric};
 
 use crate::theme::{self, Palette};
 
-const MAX_REPORT_FILES: usize = 40_000;
-const MAX_ROWS: usize = 100;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ReportKind {
@@ -37,9 +35,40 @@ pub enum ReportKind {
     DocumentFiles,
     TextFiles,
     ArchiveFiles,
+    LongPaths,
+    AgeDistribution,
+    TopFolders,
+    LinksAndJunctions,
+    AttributeSummary,
 }
 
 impl ReportKind {
+    pub const ALL: [Self; 23] = [
+        Self::LargestFiles,
+        Self::OldestFiles,
+        Self::NewestFiles,
+        Self::TemporaryFiles,
+        Self::FileTypes,
+        Self::FileTypeGroups,
+        Self::FileSizes,
+        Self::FileNames,
+        Self::FileDepths,
+        Self::SimilarFolders,
+        Self::OrphanApps,
+        Self::OwnerFiles,
+        Self::HiddenFiles,
+        Self::EmptyItems,
+        Self::ImageFiles,
+        Self::DocumentFiles,
+        Self::TextFiles,
+        Self::ArchiveFiles,
+        Self::LongPaths,
+        Self::AgeDistribution,
+        Self::TopFolders,
+        Self::LinksAndJunctions,
+        Self::AttributeSummary,
+    ];
+
     pub fn csv_name(self) -> &'static str {
         match self {
             ReportKind::LargestFiles => "largest_files",
@@ -60,6 +89,11 @@ impl ReportKind {
             ReportKind::DocumentFiles => "document_files",
             ReportKind::TextFiles => "text_files",
             ReportKind::ArchiveFiles => "archive_files",
+            ReportKind::LongPaths => "long_paths",
+            ReportKind::AgeDistribution => "age_distribution",
+            ReportKind::TopFolders => "top_folders",
+            ReportKind::LinksAndJunctions => "links_and_junctions",
+            ReportKind::AttributeSummary => "attribute_summary",
         }
     }
 
@@ -83,6 +117,11 @@ impl ReportKind {
             ReportKind::DocumentFiles => "Document Files",
             ReportKind::TextFiles => "Text Files",
             ReportKind::ArchiveFiles => "Archive Files",
+            ReportKind::LongPaths => "Long Paths (>240)",
+            ReportKind::AgeDistribution => "Age Distribution",
+            ReportKind::TopFolders => "Top Subfolders",
+            ReportKind::LinksAndJunctions => "Links & Junctions",
+            ReportKind::AttributeSummary => "NTFS Attributes",
         }
     }
 }
@@ -114,22 +153,42 @@ pub struct BuiltReport {
     pub capped: bool,
 }
 
+fn is_path_excluded(p: &Path, excluded: &[std::path::PathBuf]) -> bool {
+    if excluded.is_empty() {
+        return false;
+    }
+    let low = p.to_string_lossy().to_lowercase();
+    excluded.iter().any(|e| {
+        let ex = e.to_string_lossy().to_lowercase();
+        low == ex || (low.starts_with(&ex) && low.as_bytes().get(ex.len()).is_some_and(|b| *b == b'\\' || *b == b'/'))
+    })
+}
+
 pub fn build_report(
     t: &DiskTree,
     cur: u32,
     metric: Metric,
     kind: ReportKind,
     classifier: &Arc<Classifier>,
+    excluded: &[std::path::PathBuf],
+    row_limit_override: Option<usize>,
 ) -> BuiltReport {
     let cfg = crate::folderanalyze::settings_page::load_disk_usage_config();
-    let max_report_files = cfg.report_max_files;
-    let max_rows = cfg.report_max_rows;
-    let owner_limit = cfg.owner_sample_limit;
-    let hidden_limit = cfg.hidden_scan_limit;
+    let max_report_files = if cfg.report_max_files == 0 { usize::MAX } else { cfg.report_max_files };
+    let max_rows = match row_limit_override {
+        Some(0) => usize::MAX,
+        Some(n) => n,
+        None => if cfg.report_max_rows == 0 { usize::MAX } else { cfg.report_max_rows },
+    };
+    let owner_limit = if cfg.owner_sample_limit == 0 { usize::MAX } else { cfg.owner_sample_limit };
+    let hidden_limit = if cfg.hidden_scan_limit == 0 { usize::MAX } else { cfg.hidden_scan_limit };
     let mut files: Vec<(u32, u64, u64, u32)> = Vec::new();
     let mut capped = false;
     let mut stack = vec![(cur, 0u32)];
     while let Some((nid, depth)) = stack.pop() {
+        if nid != cur && is_path_excluded(&t.path(nid), excluded) {
+            continue;
+        }
         if t.is_dir(nid) {
             if depth < 20 && files.len() < max_report_files {
                 for ch in t.children(nid) {
@@ -455,6 +514,136 @@ pub fn build_report(
                 });
             }
         }
+        ReportKind::LongPaths => {
+            let mut long: Vec<(u32, u64, u64, usize, String)> = files
+                .into_iter()
+                .filter_map(|(fid, logical, alloc, _)| {
+                    let s = t.path(fid).to_string_lossy().into_owned();
+                    let len = s.chars().count();
+                    (len > 240).then_some((fid, logical, alloc, len, s))
+                })
+                .collect();
+            long.sort_by(|a, b| b.3.cmp(&a.3));
+            for (fid, logical, alloc, len, s) in long.into_iter().take(max_rows) {
+                rows.push(ReportRow {
+                    name: t.name(fid).to_string(),
+                    safety: if len > 260 { ">260" } else { ">240" },
+                    safety_color: Some(if len > 260 { rgb(0xd64e48) } else { rgb(0xe4ae30) }),
+                    size: if metric == Metric::OnDisk { alloc } else { logical },
+                    allocated: alloc,
+                    detail: format!("{len} chars · {s}"),
+                });
+            }
+        }
+        ReportKind::AgeDistribution => {
+            use std::time::{SystemTime, UNIX_EPOCH};
+            let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let mut buckets: HashMap<&'static str, (usize, u64, u64)> = HashMap::new();
+            for (fid, logical, alloc, _) in files.into_iter().take(hidden_limit.max(2000)) {
+                let age_days = std::fs::metadata(t.path(fid))
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|st| st.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| now_secs.saturating_sub(d.as_secs()) / 86_400)
+                    .unwrap_or(0);
+                let b = rf_core::folderanalyze::report_export::age_bucket_label(age_days);
+                let e = buckets.entry(b).or_insert((0, 0, 0));
+                e.0 += 1;
+                e.1 += logical;
+                e.2 += alloc;
+            }
+            let order = ["< 7 days", "7–30 days", "1–6 months", "6–12 months", "1–3 years", "> 3 years"];
+            for label in order {
+                if let Some((cnt, logical, alloc)) = buckets.get(label) {
+                    rows.push(ReportRow {
+                        name: label.to_string(),
+                        safety: "—",
+                        safety_color: None,
+                        size: if metric == Metric::OnDisk { *alloc } else { *logical },
+                        allocated: *alloc,
+                        detail: format!("{cnt} files"),
+                    });
+                }
+            }
+        }
+        ReportKind::TopFolders => {
+            let mut dirs: Vec<(u32, u64, u64)> = t
+                .children(cur)
+                .into_iter()
+                .filter(|&id| t.is_dir(id) && !is_path_excluded(&t.path(id), excluded))
+                .map(|id| (id, t.weight(id, Metric::Logical), t.weight(id, Metric::OnDisk)))
+                .collect();
+            dirs.sort_by(|a, b| b.1.cmp(&a.1));
+            for (did, logical, alloc) in dirs.into_iter().take(max_rows) {
+                rows.push(ReportRow {
+                    name: t.name(did).to_string(),
+                    safety: "Dir",
+                    safety_color: None,
+                    size: if metric == Metric::OnDisk { alloc } else { logical },
+                    allocated: alloc,
+                    detail: format!("{} files · {}", t.files(did), t.path(did).display()),
+                });
+            }
+        }
+        ReportKind::LinksAndJunctions => {
+            let mut links = Vec::new();
+            let mut stk = vec![cur];
+            while let Some(nid) = stk.pop() {
+                let fp = t.path(nid);
+                if nid != cur && is_path_excluded(&fp, excluded) {
+                    continue;
+                }
+                if let Ok(md) = std::fs::symlink_metadata(&fp) {
+                    if md.file_type().is_symlink() {
+                        links.push((nid, fp, t.weight(nid, Metric::Logical), t.weight(nid, Metric::OnDisk)));
+                    }
+                }
+                if t.is_dir(nid) && links.len() < max_rows {
+                    for ch in t.children(nid) {
+                        stk.push(ch);
+                    }
+                }
+            }
+            for (nid, fp, logical, alloc) in links.into_iter().take(max_rows) {
+                rows.push(ReportRow {
+                    name: t.name(nid).to_string(),
+                    safety: "Link",
+                    safety_color: Some(rgb(0xe4ae30)),
+                    size: if metric == Metric::OnDisk { alloc } else { logical },
+                    allocated: alloc,
+                    detail: fp.to_string_lossy().into_owned(),
+                });
+            }
+        }
+        ReportKind::AttributeSummary => {
+            let mut ro = (0usize, 0u64);
+            let mut hid = (0usize, 0u64);
+            let mut sys = (0usize, 0u64);
+            let mut comp = (0usize, 0u64);
+            #[cfg(windows)]
+            use std::os::windows::fs::MetadataExt;
+            for (fid, logical, _, _) in files.into_iter().take(hidden_limit.max(2000)) {
+                let Ok(md) = std::fs::metadata(t.path(fid)) else { continue };
+                #[cfg(windows)]
+                {
+                    let a = md.file_attributes();
+                    if (a & 0x1) != 0 { ro.0 += 1; ro.1 += logical; }
+                    if (a & 0x2) != 0 { hid.0 += 1; hid.1 += logical; }
+                    if (a & 0x4) != 0 { sys.0 += 1; sys.1 += logical; }
+                    if (a & 0x800) != 0 { comp.0 += 1; comp.1 += logical; }
+                }
+            }
+            for (lbl, (cnt, sz)) in [("Read-Only", ro), ("Hidden", hid), ("System", sys), ("NTFS Compressed", comp)] {
+                rows.push(ReportRow {
+                    name: lbl.to_string(),
+                    safety: "Attr",
+                    safety_color: None,
+                    size: sz,
+                    allocated: sz,
+                    detail: format!("{cnt} file(s)"),
+                });
+            }
+        }
     }
 
     let total_size = rows.iter().map(|r| r.size).sum();
@@ -512,6 +701,8 @@ pub fn render_reporter<V: 'static>(
     kind: ReportKind,
     sort_col: ReportSortCol,
     sort_desc: bool,
+    row_limit: usize,
+    filter_text: &str,
     root_path: &Path,
     export_status: Option<&str>,
     p: &Palette,
@@ -519,6 +710,11 @@ pub fn render_reporter<V: 'static>(
     on_kind: impl Fn(&mut V, ReportKind, &mut Context<V>) + 'static + Clone,
     on_sort: impl Fn(&mut V, ReportSortCol, &mut Context<V>) + 'static + Clone,
     on_export: impl Fn(&mut V, rf_core::folderanalyze::report_export::ExportFormat, &mut Context<V>) + 'static + Clone,
+    on_export_all: impl Fn(&mut V, &mut Context<V>) + 'static,
+    on_row_limit: impl Fn(&mut V, usize, &mut Context<V>) + 'static + Clone,
+    on_save_snapshot: impl Fn(&mut V, &mut Context<V>) + 'static,
+    on_compare_snapshot: impl Fn(&mut V, &mut Context<V>) + 'static,
+    on_exclude_path: impl Fn(&mut V, std::path::PathBuf, &mut Context<V>) + 'static + Clone,
     on_dupes: impl Fn(&mut V, &mut Context<V>) + 'static,
     on_perms: impl Fn(&mut V, &mut Context<V>) + 'static,
 ) -> AnyElement {
@@ -593,7 +789,13 @@ pub fn render_reporter<V: 'static>(
         .child(r_item("rk-images", "Image Files", ReportKind::ImageFiles, cx))
         .child(r_item("rk-docs", "Document Files", ReportKind::DocumentFiles, cx))
         .child(r_item("rk-text", "Text Files", ReportKind::TextFiles, cx))
-        .child(r_item("rk-archives", "Archive Files", ReportKind::ArchiveFiles, cx));
+        .child(r_item("rk-archives", "Archive Files", ReportKind::ArchiveFiles, cx))
+        .child(div().h(px(1.)).my_1().bg(p.divider))
+        .child(r_item("rk-topdir", "Top Subfolders", ReportKind::TopFolders, cx))
+        .child(r_item("rk-age", "Age Distribution", ReportKind::AgeDistribution, cx))
+        .child(r_item("rk-long", "Long Paths (>240)", ReportKind::LongPaths, cx))
+        .child(r_item("rk-links", "Links & Junctions", ReportKind::LinksAndJunctions, cx))
+        .child(r_item("rk-attr", "NTFS Attributes", ReportKind::AttributeSummary, cx));
 
     let exp_btn = |id: &'static str, label: &'static str, fmt: rf_core::folderanalyze::report_export::ExportFormat, primary: bool, cx: &mut Context<V>| {
         let cb = on_export.clone();
@@ -612,11 +814,29 @@ pub fn render_reporter<V: 'static>(
             .on_click(cx.listener(move |v, _, _, cx| cb(v, fmt, cx)))
             .child(label)
     };
+    let lim_btn = |id: &'static str, lbl: &'static str, val: usize, cx: &mut Context<V>| {
+        let on = row_limit == val;
+        let cb = on_row_limit.clone();
+        div()
+            .id(id)
+            .px_1p5()
+            .py_0p5()
+            .rounded(theme::RADIUS_SM)
+            .border_1()
+            .border_color(if on { p.accent } else { p.divider })
+            .bg(if on { p.selection } else { p.pressed })
+            .text_xs()
+            .text_color(p.text)
+            .cursor_pointer()
+            .on_click(cx.listener(move |v, _, _, cx| cb(v, val, cx)))
+            .child(lbl)
+    };
     let action_bar = h_flex()
         .flex_shrink_0()
         .px_3()
         .py_1p5()
         .gap_1p5()
+        .flex_wrap()
         .items_center()
         .border_b_1()
         .border_color(p.divider)
@@ -625,6 +845,61 @@ pub fn render_reporter<V: 'static>(
         .child(exp_btn("rep-exp-xlsx", "XLSX", rf_core::folderanalyze::report_export::ExportFormat::Xlsx, false, cx))
         .child(exp_btn("rep-exp-html", "HTML", rf_core::folderanalyze::report_export::ExportFormat::Html, false, cx))
         .child(exp_btn("rep-exp-pdf", "PDF", rf_core::folderanalyze::report_export::ExportFormat::Pdf, false, cx))
+        .child(exp_btn("rep-exp-json", "JSON", rf_core::folderanalyze::report_export::ExportFormat::Json, false, cx))
+        .child(exp_btn("rep-exp-md", "MD", rf_core::folderanalyze::report_export::ExportFormat::Markdown, false, cx))
+        .child(
+            div()
+                .id("rep-exp-all")
+                .px_2()
+                .py_1()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(p.divider)
+                .bg(p.pressed)
+                .text_xs()
+                .text_color(p.text)
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover))
+                .on_click(cx.listener(move |v, _, _, cx| on_export_all(v, cx)))
+                .child("Export All"),
+        )
+        .child(div().text_xs().text_color(p.text_tertiary).pl_1().child("Rows:"))
+        .child(lim_btn("rep-l-100", "100", 100, cx))
+        .child(lim_btn("rep-l-500", "500", 500, cx))
+        .child(lim_btn("rep-l-1k", "1k", 1000, cx))
+        .child(lim_btn("rep-l-all", "All", 0, cx))
+        .child(
+            div()
+                .id("rep-snap-s")
+                .px_2()
+                .py_1()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(p.divider)
+                .bg(p.pressed)
+                .text_xs()
+                .text_color(p.text)
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover))
+                .on_click(cx.listener(move |v, _, _, cx| on_save_snapshot(v, cx)))
+                .child("Save Snapshot"),
+        )
+        .child(
+            div()
+                .id("rep-snap-c")
+                .px_2()
+                .py_1()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(p.divider)
+                .bg(p.pressed)
+                .text_xs()
+                .text_color(p.text)
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover))
+                .on_click(cx.listener(move |v, _, _, cx| on_compare_snapshot(v, cx)))
+                .child("Compare Snapshot…"),
+        )
         .child(div().flex_1().min_w_0().text_xs().text_color(p.text_secondary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(format!("{}", root_path.display())))
         .when_some(export_status.map(str::to_string), |d, msg| d.child(div().text_xs().text_color(rgb(0x3eb258)).child(msg)));
 
@@ -668,8 +943,10 @@ pub fn render_reporter<V: 'static>(
         .child(sort_hdr("rh-alloc", "Allocated", ReportSortCol::Allocated, Some(82.), true, cx))
         .child(sort_hdr("rh-detail", "Full Path / Info", ReportSortCol::Detail, None, false, cx));
 
+    let rep_scroll = ScrollHandle::new();
     let mut table = v_flex()
         .id("rep-table")
+        .track_scroll(&rep_scroll)
         .size_full()
         .overflow_hidden()
         .overflow_y_scroll()
@@ -684,11 +961,19 @@ pub fn render_reporter<V: 'static>(
                 .py_1()
                 .text_xs()
                 .text_color(p.text_tertiary)
-                .child(format!("Sampled first {} files for fast UI response.", MAX_REPORT_FILES)),
+                .child("Sampled files up to configured limit."),
         );
     }
 
+    let needle = filter_text.trim().to_ascii_lowercase();
     for (i, r) in report.rows.iter().enumerate() {
+        if !needle.is_empty() && !r.name.to_ascii_lowercase().contains(&needle) && !r.detail.to_ascii_lowercase().contains(&needle) {
+            continue;
+        }
+        let r_name = r.name.clone();
+        let r_detail = r.detail.clone();
+        let cb_excl = on_exclude_path.clone();
+        let weak_rep = cx.entity().downgrade();
         table = table.child(
             h_flex()
                 .id(("rep-row", i))
@@ -700,6 +985,41 @@ pub fn render_reporter<V: 'static>(
                 .items_center()
                 .rounded(theme::RADIUS_SM)
                 .hover(|s| s.bg(p.hover))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                    use crate::fluent_menu::{self, Item, Menu, MenuIcon};
+                    use gpui_kit::assets::IconName as L;
+                    let maybe_path = std::path::PathBuf::from(&r_detail);
+                    let has_path = maybe_path.is_absolute();
+                    let p_open = maybe_path.clone();
+                    let p_tab = maybe_path.clone();
+                    let p_excl = maybe_path.clone();
+                    let cp_det = r_detail.clone();
+                    let cp_nm = r_name.clone();
+                    let w_ex = weak_rep.clone();
+                    let cb_ex = cb_excl.clone();
+                    let mut items = Vec::new();
+                    if has_path {
+                        items.push(Item::action("Open", MenuIcon::Lucide(L::SquareArrowOutUpRight), move |_, _| {
+                            let _ = std::process::Command::new("explorer.exe").arg(&p_open).spawn();
+                        }));
+                        items.push(Item::action("Open Folder in New Tab", MenuIcon::Lucide(L::FolderOpen), move |window, cx| {
+                            crate::workspace::open_path_select_in_tab(p_tab.clone(), window, cx);
+                        }));
+                        items.push(Item::action("Exclude from Disk Usage", MenuIcon::Lucide(L::FolderMinus), move |_, cx| {
+                            let cb = cb_ex.clone();
+                            let pe = p_excl.clone();
+                            let _ = w_ex.update(cx, |v, cx| cb(v, pe, cx));
+                        }));
+                        items.push(Item::Separator);
+                    }
+                    items.push(Item::action("Copy Detail / Path", MenuIcon::Lucide(L::Copy), move |_, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(cp_det.clone()));
+                    }));
+                    items.push(Item::action("Copy Name", MenuIcon::Lucide(L::FileText), move |_, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(cp_nm.clone()));
+                    }));
+                    fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+                }))
                 .child(div().w(px(210.)).flex_shrink_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_xs().text_color(p.text).child(r.name.clone()))
                 .child(div().w(px(62.)).flex_shrink_0().text_right().text_xs().text_color(r.safety_color.unwrap_or_else(|| p.text_tertiary.into())).child(r.safety))
                 .child(div().w(px(82.)).flex_shrink_0().text_right().text_xs().text_color(p.text_secondary).child(format::size(r.size)))
@@ -763,7 +1083,11 @@ pub fn render_reporter<V: 'static>(
         .border_t_1()
         .border_color(p.divider)
         .child(seg_bar)
-        .child(div().flex_shrink_0().text_xs().text_color(p.text_secondary).child(format!("Entries: {} (max {MAX_ROWS})", report.rows.len())));
+        .child(div().flex_shrink_0().text_xs().text_color(p.text_secondary).child(format!(
+            "Entries: {} (limit: {})",
+            report.rows.len(),
+            if row_limit == 0 { "All".to_string() } else { row_limit.to_string() }
+        )));
 
     let foot = h_flex()
         .flex_shrink_0()
@@ -796,7 +1120,21 @@ pub fn render_reporter<V: 'static>(
                         .h_full()
                         .overflow_hidden()
                         .child(col_head)
-                        .child(div().relative().flex_1().min_w_0().min_h_0().w_full().overflow_hidden().child(table))
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .w_full()
+                                .overflow_hidden()
+                                .child(table)
+                                .child(
+                                    gpui_kit::component::scroll::Scrollbar::vertical(&rep_scroll)
+                                        .id("rep-table-scroll")
+                                        .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                                ),
+                        )
                         .child(totals)
                         .child(bottom_strip),
                 ),

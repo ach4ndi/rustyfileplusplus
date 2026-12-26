@@ -73,12 +73,12 @@ pub struct DiskUsageConfig {
 impl Default for DiskUsageConfig {
     fn default() -> Self {
         Self {
-            report_max_rows: 100,
-            report_max_files: 40_000,
-            owner_sample_limit: 2_000,
-            hidden_scan_limit: 1_000,
-            list_max_items: 400,
-            tree_max_rows: 1_000,
+            report_max_rows: 0,
+            report_max_files: 0,
+            owner_sample_limit: 0,
+            hidden_scan_limit: 0,
+            list_max_items: 0,
+            tree_max_rows: 0,
             bar_max_items: 40,
             pie_max_slices: 12,
             sunburst_depth: 4,
@@ -113,14 +113,15 @@ impl DiskUsageConfig {
     }
 
     pub fn clamped(mut self) -> Self {
-        self.report_max_rows = self.report_max_rows.clamp(10, 50_000);
-        self.report_max_files = self.report_max_files.clamp(1_000, 1_000_000);
-        self.owner_sample_limit = self.owner_sample_limit.clamp(100, 100_000);
-        self.hidden_scan_limit = self.hidden_scan_limit.clamp(100, 100_000);
-        self.list_max_items = self.list_max_items.clamp(50, 20_000);
-        self.tree_max_rows = self.tree_max_rows.clamp(100, 50_000);
-        self.bar_max_items = self.bar_max_items.clamp(10, 500);
-        self.pie_max_slices = self.pie_max_slices.clamp(3, 60);
+        let opt_clamp = |v: usize, lo: usize, hi: usize| if v == 0 { 0 } else { v.clamp(lo, hi) };
+        self.report_max_rows = opt_clamp(self.report_max_rows, 10, 50_000);
+        self.report_max_files = opt_clamp(self.report_max_files, 1_000, 1_000_000);
+        self.owner_sample_limit = opt_clamp(self.owner_sample_limit, 100, 100_000);
+        self.hidden_scan_limit = opt_clamp(self.hidden_scan_limit, 100, 100_000);
+        self.list_max_items = opt_clamp(self.list_max_items, 50, 20_000);
+        self.tree_max_rows = opt_clamp(self.tree_max_rows, 100, 50_000);
+        self.bar_max_items = opt_clamp(self.bar_max_items, 10, 500);
+        self.pie_max_slices = opt_clamp(self.pie_max_slices, 3, 60);
         self.sunburst_depth = self.sunburst_depth.clamp(2, 6);
         self
     }
@@ -133,12 +134,12 @@ mod tests {
     #[test]
     fn defaults_and_clamping() {
         let d = DiskUsageConfig::default();
-        assert_eq!(d.report_max_rows, 100);
-        assert_eq!(d.report_max_files, 40_000);
+        assert_eq!(d.report_max_rows, 0);
+        assert_eq!(d.report_max_files, 0);
         assert_eq!(d.sunburst_depth, 4);
 
         let mut bad = d.clone();
-        bad.report_max_rows = 0;
+        bad.report_max_rows = 3;
         bad.sunburst_depth = 99;
         let fixed = bad.clamped();
         assert_eq!(fixed.report_max_rows, 10);

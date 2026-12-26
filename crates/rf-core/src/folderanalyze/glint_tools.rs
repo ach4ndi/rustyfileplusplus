@@ -36,7 +36,7 @@ pub struct TimeMachineConfig {
 impl Default for TimeMachineConfig {
     fn default() -> Self {
         Self {
-            max_snapshots: 20,
+            max_snapshots: 0,
             show_usn_events: true,
             restore_suffix: ".restored".into(),
         }

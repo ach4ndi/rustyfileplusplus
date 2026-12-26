@@ -1171,6 +1171,25 @@ const JUMP_LIST_SETTLE: std::time::Duration = std::time::Duration::from_millis(4
 /// Settings, asked for from outside a window (DirectLook's tray icon, the tray menu, a start with `--settings=<page>`): the window
 /// that has Settings open comes forward on that tab; otherwise a Settings tab is opened in an existing window (issue 3376), and
 /// a new window is opened only when none is open. Says whether the request is taken care of (see `route_ipc_shown`).
+pub fn open_tool_in_front(kind: rf_core::ToolKind, target: PathBuf, cx: &mut App) -> bool {
+    let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
+    for (handle, ws) in list.into_iter().rev() {
+        let Some(ws) = ws.upgrade() else { continue };
+        if ws.read(cx).picker.is_some() {
+            continue;
+        }
+        let loc = Location::Tool(kind, target.clone());
+        let _ = handle.update(cx, |_, window, cx| {
+            window.activate_window();
+            ws.update(cx, |w, cx| {
+                w.open_tab_beside(loc, None, true, window, cx);
+            });
+        });
+        return true;
+    }
+    false
+}
+
 pub fn show_settings(cx: &mut App) -> bool {
     let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
     let mut fallback: Option<(AnyWindowHandle, Entity<Workspace>)> = None;
@@ -1243,6 +1262,30 @@ pub fn open_path_in_tab(path: PathBuf, window: &mut Window, cx: &mut App) {
             if let Some(ws) = ws.upgrade() {
                 ws.update(cx, |w, cx| {
                     w.open_tab(Location::Path(path), window, cx);
+                });
+                return;
+            }
+        }
+    }
+}
+
+/// Opens a path in a new tab in the given window; if `path` is a file, opens its parent folder
+/// and automatically selects & focuses that file.
+pub fn open_path_select_in_tab(path: PathBuf, window: &mut Window, cx: &mut App) {
+    let (dir, select) = if path.is_file() {
+        let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| path.clone());
+        let sel = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        (dir, sel)
+    } else {
+        (path, None)
+    };
+    let target = window.window_handle();
+    let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
+    for (handle, ws) in list {
+        if handle == target {
+            if let Some(ws) = ws.upgrade() {
+                ws.update(cx, |w, cx| {
+                    w.open_tab_beside(Location::Path(dir), select, true, window, cx);
                 });
                 return;
             }
@@ -2631,12 +2674,15 @@ impl Workspace {
                     return false;
                 }
                 let fv = this.active_tab();
-                if !matches!(fv.read(cx).location(), Location::Tool(rf_core::ToolKind::ImageViewer, _)) {
-                    return false;
-                }
+                let loc = fv.read(cx).location().clone();
                 let Some(tv) = fv.read(cx).tool_view() else { return false };
                 let key_ev = KeyDownEvent { keystroke: ev.keystroke.clone(), is_held: false, prefer_character_input: false };
-                tv.update(cx, |v, cx| v.handle_image_key(&key_ev, cx))
+                match loc {
+                    Location::Tool(rf_core::ToolKind::ImageViewer, _) => tv.update(cx, |v, cx| v.handle_image_key(&key_ev, cx)),
+                    Location::Tool(rf_core::ToolKind::ComicViewer, _) => tv.update(cx, |v, cx| v.handle_comic_key(&key_ev, cx)),
+                    Location::Tool(rf_core::ToolKind::EpubViewer, _) => tv.update(cx, |v, cx| v.handle_epub_key(&key_ev, cx)),
+                    _ => false,
+                }
             });
             if used {
                 cx.stop_propagation();

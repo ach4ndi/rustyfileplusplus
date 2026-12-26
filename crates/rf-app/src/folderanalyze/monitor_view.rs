@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -290,7 +291,8 @@ pub fn render_folder_monitor<V: 'static>(
                 );
             }
             let needle = state.search_text.trim().to_ascii_lowercase();
-            let mut list = v_flex().id("fm-rows").flex_1().min_h_0().overflow_y_scroll();
+            let ev_scroll = ScrollHandle::new();
+            let mut list = v_flex().id("fm-rows").track_scroll(&ev_scroll).size_full().overflow_hidden().overflow_y_scroll();
             let shown: Vec<&MonitorEvent> = state
                 .events
                 .iter()
@@ -302,6 +304,7 @@ pub fn render_folder_monitor<V: 'static>(
             } else {
                 for (i, ev) in shown.into_iter().enumerate() {
                     let (bg_hex, fg_hex) = kind_badge(ev.kind);
+                    let ev_path = ev.path.clone();
                     list = list.child(
                         h_flex()
                             .id(("fm-ev", i))
@@ -312,17 +315,39 @@ pub fn render_folder_monitor<V: 'static>(
                             .border_b_1()
                             .border_color(p.divider)
                             .hover(|s| s.bg(p.hover))
+                            .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                                use crate::fluent_menu::{self, Item, Menu, MenuIcon};
+                                use gpui_kit::assets::IconName as L;
+                                let p_open = PathBuf::from(&ev_path);
+                                let p_tab = PathBuf::from(&ev_path);
+                                let p_cp = ev_path.clone();
+                                let items = vec![
+                                    Item::action("Open", MenuIcon::Lucide(L::SquareArrowOutUpRight), move |_, _| {
+                                        let _ = std::process::Command::new("explorer.exe").arg(&p_open).spawn();
+                                    }),
+                                    Item::action("Open Folder in New Tab", MenuIcon::Lucide(L::FolderOpen), move |window, cx| {
+                                        crate::workspace::open_path_select_in_tab(p_tab.clone(), window, cx);
+                                    }),
+                                    Item::Separator,
+                                    Item::action("Copy Path", MenuIcon::Lucide(L::Copy), move |_, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(p_cp.clone()));
+                                    }),
+                                ];
+                                fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+                            }))
                             .child(div().w(px(64.)).flex_shrink_0().text_xs().text_color(p.text_tertiary).child(ev.time.clone()))
                             .child(div().w(px(74.)).flex_shrink_0().px_1p5().py_0p5().rounded(theme::RADIUS_SM).bg(rgb(bg_hex)).text_xs().text_color(rgb(fg_hex)).font_weight(FontWeight::MEDIUM).child(ev.kind.label()))
                             .child(div().flex_1().min_w_0().text_xs().text_color(p.text).overflow_hidden().whitespace_nowrap().child(ev.path.clone())),
                     );
                 }
             }
-            v_flex().flex_1().min_h_0().child(filter_bar).child(list).into_any_element()
+            let list_wrap = div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(Scrollbar::vertical(&ev_scroll).id("fm-rows-scroll").mode(ScrollbarMode::Always));
+            v_flex().flex_1().min_h_0().child(filter_bar).child(list_wrap).into_any_element()
         }
         MonitorSubTab::FolderList => {
             let cb_cl = on_clear_dirs.clone();
-            let mut list = v_flex().id("fm-dirs").flex_1().min_h_0().overflow_y_scroll().p_3().gap_1();
+            let dir_scroll = ScrollHandle::new();
+            let mut list = v_flex().id("fm-dirs").track_scroll(&dir_scroll).size_full().overflow_hidden().overflow_y_scroll().p_3().gap_1();
             if state.dirs.is_empty() {
                 list = list.child(div().text_sm().text_color(p.text_tertiary).child("No folders in watch list. Click + Add Folder."));
             } else {
@@ -356,7 +381,7 @@ pub fn render_folder_monitor<V: 'static>(
                         .border_color(p.divider)
                         .child(btn("fm-dl-cl", "Clear List", false).on_click(cx.listener(move |v, _, _, cx| cb_cl(v, cx)))),
                 )
-                .child(list)
+                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(Scrollbar::vertical(&dir_scroll).id("fm-dirs-scroll").mode(ScrollbarMode::Always)))
                 .into_any_element()
         }
     };

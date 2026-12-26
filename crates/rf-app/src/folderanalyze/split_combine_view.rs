@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -384,7 +385,8 @@ pub fn render_split_combine<V: 'static>(
                 .map(|n| cfg.combined_filename(&n.to_string_lossy()))
                 .unwrap_or_else(|| "—".into());
 
-            let mut list = v_flex().id("sc-parts").flex_1().min_h_0().overflow_y_scroll().gap_1();
+            let parts_scroll = ScrollHandle::new();
+            let mut list = v_flex().id("sc-parts").track_scroll(&parts_scroll).size_full().overflow_hidden().overflow_y_scroll().gap_1();
             for (i, part) in state.parts.iter().enumerate() {
                 let cb_rm = on_mutate.clone();
                 list = list.child(
@@ -445,7 +447,7 @@ pub fn render_split_combine<V: 'static>(
                         .child(div().text_xs().text_color(if state.delete_after { p.accent } else { p.text_tertiary }).child(if state.delete_after { "☑" } else { "☐" }))
                         .child(div().text_xs().text_color(p.text).child("Delete part files after combining")),
                 )
-                .child(list)
+                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(Scrollbar::vertical(&parts_scroll).id("sc-parts-scroll").mode(ScrollbarMode::Always)))
                 .child(
                     h_flex()
                         .gap_2()

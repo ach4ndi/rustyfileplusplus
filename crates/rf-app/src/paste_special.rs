@@ -21,6 +21,9 @@ enum PrevClip {
 static PREV_CLIP: Mutex<Option<PrevClip>> = Mutex::new(None);
 
 fn save_prev(clip: PrevClip) {
+    if !load_ps_prefs().keep_prev_snapshot {
+        return;
+    }
     if let Ok(mut g) = PREV_CLIP.lock() {
         *g = Some(clip);
     }
@@ -105,8 +108,16 @@ fn copy_folder_structure(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+fn load_ps_prefs() -> rf_core::folderanalyze::clipboard_catcher::PasteSpecialPrefs {
+    crate::settings::app_dir()
+        .as_deref()
+        .map(rf_core::folderanalyze::clipboard_catcher::PasteSpecialPrefs::load)
+        .unwrap_or_default()
+}
+
 fn backup_name(path: &Path) -> String {
-    let stamp = chrono_like_stamp();
+    let prefs = load_ps_prefs();
+    let stamp = chrono_like_stamp(prefs.backup_readable_time);
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     if ext.is_empty() {
@@ -116,12 +127,16 @@ fn backup_name(path: &Path) -> String {
     }
 }
 
-fn chrono_like_stamp() -> String {
+fn chrono_like_stamp(readable: bool) -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    format!("{secs}")
+    if readable {
+        rf_core::folderanalyze::clipboard_catcher::format_timestamp_readable(secs)
+    } else {
+        format!("{secs}")
+    }
 }
 
 fn run_files_op(
@@ -374,14 +389,17 @@ pub(crate) fn menu_items(me: WeakEntity<FolderView>, _dir: &Path) -> Vec<Item> {
         .enabled(has_files),
         Item::action("Paste Zipped", icon(L::FileArchive), act(me.clone(), |v, _, cx| {
             run_files_op(v, cx, "paste_zipped", |paths, dir| {
+                let prefs = load_ps_prefs();
                 let zip_name = if paths.len() == 1 {
                     let s = paths[0].file_stem().and_then(|n| n.to_str()).unwrap_or("archive");
                     format!("{s}.zip")
+                } else if !prefs.zip_default_name.trim().is_empty() {
+                    prefs.zip_default_name.trim().to_string()
                 } else {
                     "Pasted.zip".into()
                 };
                 let dest = unique_dest(&dir, &zip_name);
-                rf_archive::compress(&paths, &dest, rf_archive::Format::Zip, 5, &mut |_| {}, &|| false)
+                rf_archive::compress(&paths, &dest, rf_archive::Format::Zip, prefs.zip_level.min(9) as u32, &mut |_| {}, &|| false)
                     .map_err(|e| e.to_string())?;
                 Ok(())
             });
@@ -437,43 +455,138 @@ pub(crate) fn menu_items(me: WeakEntity<FolderView>, _dir: &Path) -> Vec<Item> {
             }).detach();
         }))
         .enabled(has_media_or_text),
-        Item::action("Paste Text Into New File", icon(L::FilePlus), act(me.clone(), |v, _, cx| {
+        Item::action("Paste Text Into New File", icon(L::FilePlus), act(me.clone(), |v, w, cx| {
             let Some(dir) = v.current_dir() else { return };
             let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
-            cx.spawn(async move |this, cx| {
-                cx.background_spawn(async move {
-                    let dst = unique_dest(&dir, "pasted.txt");
-                    let _ = std::fs::write(dst, text);
-                }).await;
-                let _ = this.update(cx, |v, cx| v.refresh(cx));
-            }).detach();
+            let prefs = load_ps_prefs();
+            let prefix = if prefs.text_prefix.trim().is_empty() { "pasted" } else { prefs.text_prefix.trim() };
+            let ext = prefs.normalized_text_ext().to_string();
+            let default_fname = format!("{prefix}.{ext}");
+            if prefs.text_prompt_name {
+                let me2 = cx.entity().downgrade();
+                let dir_c = dir.clone();
+                crate::prompt::show(
+                    "Paste Text Into New File",
+                    Some("Enter filename for pasted text:".into()),
+                    Some((default_fname.clone().into(), "Filename".into())),
+                    vec![
+                        crate::prompt::Button::new("Save", crate::prompt::Kind::Primary, move |val, _, cx| {
+                            let name = val.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&default_fname).to_string();
+                            let d = dir_c.clone();
+                            let t = text.clone();
+                            let me3 = me2.clone();
+                            cx.spawn(async move |cx| {
+                                cx.background_spawn(async move {
+                                    let dst = unique_dest(&d, &name);
+                                    let _ = std::fs::write(dst, t);
+                                }).await;
+                                let _ = me3.update(cx, |v, cx| v.refresh(cx));
+                            }).detach();
+                            Ok(())
+                        }),
+                        crate::prompt::Button::cancel(),
+                    ],
+                    w,
+                    cx,
+                );
+            } else {
+                cx.spawn(async move |this, cx| {
+                    cx.background_spawn(async move {
+                        let dst = unique_dest(&dir, &default_fname);
+                        let _ = std::fs::write(dst, text);
+                    }).await;
+                    let _ = this.update(cx, |v, cx| v.refresh(cx));
+                }).detach();
+            }
         }))
         .hint("Ctrl+Alt+V")
         .enabled(has_media_or_text),
-        Item::action("Paste Image Into New PNG File", icon(L::Image), act(me.clone(), |v, _, cx| {
+        Item::action("Paste Image Into New File", icon(L::Image), act(me.clone(), |v, w, cx| {
             let Some(dir) = v.current_dir() else { return };
-            let (tx, rx) = oneshot::channel();
-            rf_win::sta::run_clipboard(move |owner| {
-                let _ = tx.send(rf_win::clipboard::get_content(owner).ok().flatten());
-            });
-            cx.spawn(async move |this, cx| {
-                let Ok(Some(content)) = rx.await else { return };
-                cx.background_spawn(async move {
-                    let dst = unique_dest(&dir, "pasted.png");
-                    match content {
-                        rf_win::clipboard::Content::Png(bytes) => {
-                            let _ = std::fs::write(dst, bytes);
-                        }
-                        rf_win::clipboard::Content::Rgba { w, h, rgba } => {
-                            if let Some(img) = image::RgbaImage::from_raw(w, h, rgba) {
-                                let _ = img.save_with_format(dst, image::ImageFormat::Png);
+            let prefs = load_ps_prefs();
+            let ext = prefs.normalized_image_ext();
+            let quality = prefs.image_quality.clamp(50, 100);
+            let prefix = if prefs.image_prefix.trim().is_empty() { "pasted".to_string() } else { prefs.image_prefix.trim().to_string() };
+            let default_fname = if prefs.image_timestamp_suffix {
+                let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                format!("{prefix}_{}.{ext}", rf_core::folderanalyze::clipboard_catcher::format_timestamp_compact(secs))
+            } else {
+                format!("{prefix}.{ext}")
+            };
+            let save_img = move |dir: PathBuf, fname: String, content: rf_win::clipboard::Content| {
+                let dst = unique_dest(&dir, &fname);
+                let write_img = |dyn_img: image::DynamicImage| {
+                    match ext {
+                        "jpg" => {
+                            let rgb = dyn_img.to_rgb8();
+                            if let Ok(mut f) = std::fs::File::create(&dst) {
+                                let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut f, quality);
+                                let _ = enc.encode_image(&rgb);
                             }
                         }
-                        rf_win::clipboard::Content::Text(_) => {}
+                        "webp" => {
+                            let _ = dyn_img.save_with_format(&dst, image::ImageFormat::WebP);
+                        }
+                        _ => {
+                            let _ = dyn_img.save_with_format(&dst, image::ImageFormat::Png);
+                        }
                     }
-                }).await;
-                let _ = this.update(cx, |v, cx| v.refresh(cx));
-            }).detach();
+                };
+                match content {
+                    rf_win::clipboard::Content::Png(bytes) => {
+                        if ext == "png" {
+                            let _ = std::fs::write(dst, bytes);
+                        } else if let Ok(dyn_img) = image::load_from_memory(&bytes) {
+                            write_img(dyn_img);
+                        }
+                    }
+                    rf_win::clipboard::Content::Rgba { w, h, rgba } => {
+                        if let Some(img) = image::RgbaImage::from_raw(w, h, rgba) {
+                            write_img(image::DynamicImage::ImageRgba8(img));
+                        }
+                    }
+                    rf_win::clipboard::Content::Text(_) => {}
+                }
+            };
+            if prefs.image_prompt_name {
+                let me2 = cx.entity().downgrade();
+                let dir_c = dir.clone();
+                crate::prompt::show(
+                    "Paste Image Into New File",
+                    Some("Enter filename for pasted image:".into()),
+                    Some((default_fname.clone().into(), "Filename".into())),
+                    vec![
+                        crate::prompt::Button::new("Save", crate::prompt::Kind::Primary, move |val, _, cx| {
+                            let name = val.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&default_fname).to_string();
+                            let d = dir_c.clone();
+                            let me3 = me2.clone();
+                            let (tx, rx) = oneshot::channel();
+                            rf_win::sta::run_clipboard(move |owner| {
+                                let _ = tx.send(rf_win::clipboard::get_content(owner).ok().flatten());
+                            });
+                            cx.spawn(async move |cx| {
+                                let Ok(Some(content)) = rx.await else { return };
+                                cx.background_spawn(async move { save_img(d, name, content); }).await;
+                                let _ = me3.update(cx, |v, cx| v.refresh(cx));
+                            }).detach();
+                            Ok(())
+                        }),
+                        crate::prompt::Button::cancel(),
+                    ],
+                    w,
+                    cx,
+                );
+            } else {
+                let (tx, rx) = oneshot::channel();
+                rf_win::sta::run_clipboard(move |owner| {
+                    let _ = tx.send(rf_win::clipboard::get_content(owner).ok().flatten());
+                });
+                cx.spawn(async move |this, cx| {
+                    let Ok(Some(content)) = rx.await else { return };
+                    cx.background_spawn(async move { save_img(dir, default_fname, content); }).await;
+                    let _ = this.update(cx, |v, cx| v.refresh(cx));
+                }).detach();
+            }
         }))
         .hint("Ctrl+Shift+Alt+V")
         .enabled(has_media_or_text),

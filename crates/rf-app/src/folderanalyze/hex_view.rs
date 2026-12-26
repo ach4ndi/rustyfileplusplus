@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use rf_core::folderanalyze::glint_tools::{ForensicsConfig, format_hex_row};
@@ -12,6 +13,10 @@ use rf_core::format;
 use rf_win::folderanalyze::smart_organizer::detect_binary_category;
 
 use crate::theme::{self, Palette};
+
+thread_local! {
+    static HEX_SCROLL: ScrollHandle = ScrollHandle::new();
+}
 
 const PAGE_BYTES: u64 = 4096;
 
@@ -128,7 +133,8 @@ pub fn render_hex_view<V: 'static>(
 
     let base_off = cur * PAGE_BYTES;
     let bpr = state.bytes_per_row.max(8);
-    let mut rows = v_flex().id("hx-rows").flex_1().min_h_0().overflow_y_scroll().p_3().gap_0p5();
+    let hex_scroll = HEX_SCROLL.with(Clone::clone);
+    let mut rows = v_flex().id("hx-rows").track_scroll(&hex_scroll).size_full().overflow_hidden().overflow_y_scroll().p_3().gap_0p5();
     if let Some(err) = &state.error {
         rows = rows.child(div().text_sm().text_color(rgb(0xef4444)).child(err.clone()));
     } else if state.chunk.is_empty() {
@@ -148,5 +154,14 @@ pub fn render_hex_view<V: 'static>(
         }
     }
 
-    v_flex().size_full().overflow_hidden().child(toolbar).child(rows).into_any_element()
+    let body = div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_hidden()
+        .child(rows)
+        .child(Scrollbar::vertical(&hex_scroll).id("hx-rows-scroll").mode(ScrollbarMode::Always));
+
+    v_flex().size_full().overflow_hidden().child(toolbar).child(body).into_any_element()
 }

@@ -10,7 +10,9 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rf_core::folderanalyze::media_config::{
-    ComicBookmarksStore, ComicFitMode, ComicLayoutMode, ComicViewerConfig, ReadingDirection, is_image_file, natural_cmp,
+    ComicBookmarksStore, ComicFilter, ComicFitMode, ComicLayoutMode, ComicViewerConfig,
+    ReadingDirection, ReadingProgress, ReadingProgressStore, is_comic_file, is_image_file,
+    natural_cmp, should_step_page,
 };
 
 use crate::theme::{self, Palette};
@@ -30,28 +32,96 @@ pub struct ComicViewState {
     pub layout_mode: ComicLayoutMode,
     pub direction: ReadingDirection,
     pub webtoon_mode: bool,
+    pub webtoon_gap_px: u32,
+    pub cover_alone: bool,
+    pub rot_deg: u16,
+    pub filter_mode: ComicFilter,
+    pub loupe_on: bool,
+    pub loupe_zoom: f32,
+    pub loupe_pos: Option<(f32, f32)>,
     pub zoom: f32,
     pub show_sidebar: bool,
     pub left_tab: ComicLeftTab,
     pub bookmarks: Vec<usize>,
+    pub siblings: Vec<PathBuf>,
+    pub thumb_paths: Vec<Option<PathBuf>>,
+    pub webtoon_images: Vec<Arc<RenderImage>>,
     pub current_image: Option<Arc<RenderImage>>,
     pub second_image: Option<Arc<RenderImage>>,
     pub current_dims: Option<(u32, u32)>,
-    pub loaded_key: Option<(usize, ComicLayoutMode)>,
+    pub loaded_key: Option<(usize, ComicLayoutMode, u16, bool)>,
     pub error: Option<String>,
     pub listed: bool,
     pub stage_scroll: ScrollHandle,
+    pub wheel_debounce_ms: u64,
+    pub wheel_invert: bool,
+    pub remember_progress: bool,
+    pub auto_save: bool,
+    pub last_wheel_step: std::sync::Mutex<Option<std::time::Instant>>,
     config_dir: Option<PathBuf>,
     cache_dir: PathBuf,
 }
 
 impl ComicViewState {
+    pub fn save_prefs(&self) {
+        if !self.auto_save {
+            return;
+        }
+        if let Some(d) = &self.config_dir {
+            let mut c = ComicViewerConfig::load(d);
+            c.fit_mode = self.fit_mode;
+            c.layout_mode = self.layout_mode;
+            c.reading_direction = self.direction;
+            c.show_page_sidebar = self.show_sidebar;
+            c.cover_alone_in_double = self.cover_alone;
+            c.filter_mode = self.filter_mode;
+            c.loupe_zoom = self.loupe_zoom;
+            c.save(d);
+        }
+    }
+
+    pub fn save_progress(&self) {
+        if !self.remember_progress {
+            return;
+        }
+        if let Some(d) = &self.config_dir {
+            let mut st = ReadingProgressStore::load(d);
+            st.set(&self.path, ReadingProgress { chapter_or_page: self.page_index, spread_page: 0 });
+            st.save(d);
+        }
+    }
+
     pub fn new(path: PathBuf, config_dir: Option<PathBuf>) -> Self {
         let cfg = config_dir.as_deref().map(ComicViewerConfig::load).unwrap_or_default();
         let bookmarks = config_dir
             .as_deref()
             .map(|d| ComicBookmarksStore::load(d).get(&path))
             .unwrap_or_default();
+        let saved_page = if cfg.remember_progress {
+            config_dir
+                .as_deref()
+                .and_then(|d| ReadingProgressStore::load(d).get(&path))
+                .map(|p| p.chapter_or_page)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let mut siblings = Vec::new();
+        if let Some(parent) = path.parent() {
+            if let Ok(rd) = std::fs::read_dir(parent) {
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    if p.is_file() && is_comic_file(&p) {
+                        siblings.push(p);
+                    }
+                }
+            }
+        }
+        siblings.sort_by(|a, b| {
+            let na = a.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+            let nb = b.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+            natural_cmp(&na, &nb)
+        });
         let cache_dir = config_dir
             .as_deref()
             .map(|d| d.join("cache").join("comic"))
@@ -59,15 +129,25 @@ impl ComicViewState {
         Self {
             path,
             pages: Vec::new(),
-            page_index: 0,
+            page_index: saved_page,
             fit_mode: cfg.fit_mode,
             layout_mode: cfg.layout_mode,
             direction: cfg.reading_direction,
             webtoon_mode: false,
+            webtoon_gap_px: cfg.webtoon_gap_px,
+            cover_alone: cfg.cover_alone_in_double,
+            rot_deg: 0,
+            filter_mode: cfg.filter_mode,
+            loupe_on: false,
+            loupe_zoom: cfg.loupe_zoom.clamp(1.5, 5.0),
+            loupe_pos: None,
             zoom: 1.0,
             show_sidebar: cfg.show_page_sidebar,
             left_tab: ComicLeftTab::Pages,
             bookmarks,
+            siblings,
+            thumb_paths: Vec::new(),
+            webtoon_images: Vec::new(),
             current_image: None,
             second_image: None,
             current_dims: None,
@@ -75,8 +155,33 @@ impl ComicViewState {
             error: None,
             listed: false,
             stage_scroll: ScrollHandle::new(),
+            wheel_debounce_ms: cfg.wheel_debounce_ms,
+            wheel_invert: cfg.wheel_invert,
+            remember_progress: cfg.remember_progress,
+            auto_save: cfg.auto_save_toolbar,
+            last_wheel_step: std::sync::Mutex::new(None),
             config_dir,
             cache_dir,
+        }
+    }
+
+    pub fn open_sibling(&mut self, delta: isize) {
+        if self.siblings.len() <= 1 {
+            return;
+        }
+        let cur_pos = self.siblings.iter().position(|p| p == &self.path).unwrap_or(0) as isize;
+        let next_pos = (cur_pos + delta).rem_euclid(self.siblings.len() as isize) as usize;
+        let next_path = self.siblings[next_pos].clone();
+        if next_path != self.path {
+            self.path = next_path;
+            self.pages.clear();
+            self.thumb_paths.clear();
+            self.webtoon_images.clear();
+            self.page_index = 0;
+            self.listed = false;
+            self.loaded_key = None;
+            self.current_image = None;
+            self.second_image = None;
         }
     }
 
@@ -92,9 +197,21 @@ impl ComicViewState {
         let dec = rf_win::look::decode::decode_full(&file_path, 4096)
             .map_err(|e| format!("Failed to decode image page: {e}"))?;
         let (bgra, _) = dec.frames.into_iter().next().ok_or_else(|| "Decoded page image had no frames.".to_string())?;
-        let buf = image::RgbaImage::from_raw(bgra.width, bgra.height, bgra.data)
+        let mut buf = image::RgbaImage::from_raw(bgra.width, bgra.height, bgra.data)
             .ok_or_else(|| "Invalid RGBA buffer.".to_string())?;
-        Ok((Arc::new(RenderImage::new(vec![image::Frame::new(buf)])), (dec.width, dec.height)))
+        if self.rot_deg != 0 {
+            let mut dyn_im = image::DynamicImage::ImageRgba8(buf);
+            dyn_im = match self.rot_deg {
+                90 => dyn_im.rotate90(),
+                180 => dyn_im.rotate180(),
+                270 => dyn_im.rotate270(),
+                _ => dyn_im,
+            };
+            buf = dyn_im.to_rgba8();
+        }
+        let w = buf.width();
+        let h = buf.height();
+        Ok((Arc::new(RenderImage::new(vec![image::Frame::new(buf)])), (w, h)))
     }
 
     pub fn ensure_loaded(&mut self) {
@@ -111,6 +228,7 @@ impl ComicViewState {
                     if imgs.is_empty() {
                         self.error = Some("No supported image pages found in this comic archive.".into());
                     }
+                    self.thumb_paths = vec![None; imgs.len()];
                     self.pages = imgs;
                 }
                 Err(e) => {
@@ -119,13 +237,13 @@ impl ComicViewState {
                 }
             }
         }
-        let key = (self.page_index, self.layout_mode);
+        let key = (self.page_index, self.layout_mode, self.rot_deg, self.webtoon_mode);
         if self.pages.is_empty() || self.loaded_key == Some(key) {
             return;
         }
         let idx = self.page_index.min(self.pages.len() - 1);
         self.page_index = idx;
-        self.loaded_key = Some((idx, self.layout_mode));
+        self.loaded_key = Some(key);
 
         let _ = std::fs::remove_dir_all(&self.cache_dir);
         let _ = std::fs::create_dir_all(&self.cache_dir);
@@ -135,6 +253,10 @@ impl ComicViewState {
                 self.current_image = Some(img);
                 self.current_dims = Some(dims);
                 self.error = None;
+                let fp = self.cache_dir.join(self.pages[idx].replace('/', std::path::MAIN_SEPARATOR_STR));
+                if fp.is_file() && idx < self.thumb_paths.len() {
+                    self.thumb_paths[idx] = Some(fp);
+                }
             }
             Err(e) => {
                 self.current_image = None;
@@ -144,11 +266,23 @@ impl ComicViewState {
                 return;
             }
         }
-        self.second_image = if self.layout_mode == ComicLayoutMode::DoublePage && idx + 1 < self.pages.len() {
+        let show_second = self.layout_mode == ComicLayoutMode::DoublePage
+            && (!self.cover_alone || idx > 0)
+            && idx + 1 < self.pages.len();
+        self.second_image = if show_second {
             self.decode_entry(&self.pages[idx + 1]).ok().map(|(img, _)| img)
         } else {
             None
         };
+        if self.webtoon_mode {
+            let start = idx;
+            let end = (idx + 6).min(self.pages.len());
+            self.webtoon_images = (start..end)
+                .filter_map(|pi| self.decode_entry(&self.pages[pi]).ok().map(|(im, _)| im))
+                .collect();
+        } else {
+            self.webtoon_images.clear();
+        }
     }
 
     pub fn set_page(&mut self, idx: usize) {
@@ -160,6 +294,7 @@ impl ComicViewState {
             self.page_index = next;
             self.loaded_key = None;
             self.stage_scroll.set_offset(point(px(0.), px(0.)));
+            self.save_progress();
         }
     }
 
@@ -203,6 +338,7 @@ pub fn render_comic_view<V: 'static>(
     on_bookmark: impl Fn(&mut V, &mut Context<V>) + 'static + Clone,
     on_toggle_sidebar: impl Fn(&mut V, &mut Context<V>) + 'static + Clone,
     on_left_tab: impl Fn(&mut V, ComicLeftTab, &mut Context<V>) + 'static + Clone,
+    on_mut: impl Fn(&mut V, Box<dyn FnOnce(&mut ComicViewState)>, &mut Context<V>) + 'static + Clone,
 ) -> AnyElement {
     let total = state.pages.len();
     let cur = state.page_index;
@@ -298,12 +434,45 @@ pub fn render_comic_view<V: 'static>(
 
     let cb_single = on_layout.clone();
     let cb_double = on_layout.clone();
+    let mut_btn = |id: &'static str, lbl: String, active: bool, f: Box<dyn FnOnce(&mut ComicViewState)>, cx: &mut Context<V>| {
+        let cell = std::rc::Rc::new(std::cell::RefCell::new(Some(f)));
+        let cb = on_mut.clone();
+        div()
+            .id(id)
+            .px_2()
+            .py_0p5()
+            .rounded(theme::RADIUS_SM)
+            .border_1()
+            .border_color(if active { p.accent } else { p.divider })
+            .bg(if active { p.selection } else { p.pressed })
+            .text_xs()
+            .text_color(if active { p.text } else { p.text_secondary })
+            .cursor_pointer()
+            .hover(|s| s.bg(p.hover))
+            .on_click(cx.listener(move |v, _, _, cx| {
+                if let Some(op) = cell.borrow_mut().take() {
+                    cb(v, op, cx);
+                }
+            }))
+            .child(lbl)
+    };
     let right_group = h_flex()
         .gap_1()
         .items_center()
+        .when(state.siblings.len() > 1, |d| {
+            d.child(mut_btn("cv-arc-p", "⏮".into(), false, Box::new(|s| s.open_sibling(-1)), cx))
+                .child(mut_btn("cv-arc-n", "⏭".into(), false, Box::new(|s| s.open_sibling(1)), cx))
+        })
         .child(tb_btn("cv-bm", if bookmarked { "★" } else { "☆" }, bookmarked).on_click(cx.listener(move |v, _, _, cx| cb_bm(v, cx))))
-        .child(tb_btn("cv-single", "Single", state.layout_mode == ComicLayoutMode::SinglePage).on_click(cx.listener(move |v, _, _, cx| cb_single(v, ComicLayoutMode::SinglePage, cx))))
-        .child(tb_btn("cv-double", "Double", state.layout_mode == ComicLayoutMode::DoublePage).on_click(cx.listener(move |v, _, _, cx| cb_double(v, ComicLayoutMode::DoublePage, cx))))
+        .child(tb_btn("cv-single", "Single", !state.webtoon_mode && state.layout_mode == ComicLayoutMode::SinglePage).on_click(cx.listener(move |v, _, _, cx| cb_single(v, ComicLayoutMode::SinglePage, cx))))
+        .child(tb_btn("cv-double", "Double", !state.webtoon_mode && state.layout_mode == ComicLayoutMode::DoublePage).on_click(cx.listener(move |v, _, _, cx| cb_double(v, ComicLayoutMode::DoublePage, cx))))
+        .child(mut_btn("cv-webtoon", "Webtoon".into(), state.webtoon_mode, Box::new(|s| { s.webtoon_mode = !s.webtoon_mode; s.loaded_key = None; }), cx))
+        .when(!state.webtoon_mode && state.layout_mode == ComicLayoutMode::DoublePage, |d| {
+            d.child(mut_btn("cv-cover", "Cover".into(), state.cover_alone, Box::new(|s| { s.cover_alone = !s.cover_alone; s.loaded_key = None; s.save_prefs(); }), cx))
+        })
+        .child(mut_btn("cv-rot", "↻".into(), state.rot_deg != 0, Box::new(|s| { s.rot_deg = (s.rot_deg + 90) % 360; s.loaded_key = None; }), cx))
+        .child(mut_btn("cv-loupe", "🔍".into(), state.loupe_on, Box::new(|s| { s.loupe_on = !s.loupe_on; s.loupe_pos = None; }), cx))
+        .child(mut_btn("cv-flt", state.filter_mode.label().into(), state.filter_mode != ComicFilter::Normal, Box::new(|s| { s.filter_mode = s.filter_mode.next(); s.save_prefs(); }), cx))
         .child(tb_btn("cv-rtl", state.direction.label(), state.direction == ReadingDirection::RightToLeft).on_click(cx.listener(move |v, _, _, cx| cb_dir(v, cx))))
         .when_some(state.current_dims, |d, (w, h)| {
             d.child(div().text_xs().text_color(p.text_tertiary).pl_1().child(format!("{w}×{h}")))
@@ -395,6 +564,19 @@ pub fn render_comic_view<V: 'static>(
             }
         }
 
+        let pct = if total == 0 { 0 } else { ((cur + 1) * 100) / total };
+        let sb_footer = h_flex()
+            .flex_shrink_0()
+            .px_2()
+            .py_1p5()
+            .gap_2()
+            .items_center()
+            .border_t_1()
+            .border_color(p.divider)
+            .child(div().text_xs().text_color(p.text_secondary).child(format!("{} / {}", cur + 1, total)))
+            .child(div().flex_1().h(px(4.)).rounded_full().bg(p.divider).overflow_hidden().child(div().h_full().w(relative(pct as f32 / 100.0)).bg(p.accent)))
+            .child(div().text_xs().text_color(p.text_tertiary).child(format!("{pct}%")));
+
         v_flex()
             .w(px(220.))
             .flex_shrink_0()
@@ -404,6 +586,7 @@ pub fn render_comic_view<V: 'static>(
             .border_color(p.divider)
             .child(tab_bar)
             .child(list)
+            .child(sb_footer)
     });
 
     let viewer: AnyElement = if let Some(img1) = state.current_image.clone() {
@@ -426,8 +609,15 @@ pub fn render_comic_view<V: 'static>(
                 None => img(im),
             },
         };
-        let content: AnyElement = if let Some(img2) = state.second_image.clone() {
-            let (left, right) = if is_rtl { (img2, img1) } else { (img1, img2) };
+        let content: AnyElement = if state.webtoon_mode && !state.webtoon_images.is_empty() {
+            v_flex()
+                .w_full()
+                .items_center()
+                .gap(px(state.webtoon_gap_px as f32))
+                .children(state.webtoon_images.iter().cloned().map(|im| img(im).max_w_full().object_fit(ObjectFit::Contain)))
+                .into_any_element()
+        } else if let Some(img2) = state.second_image.clone() {
+            let (left, right) = if is_rtl { (img2, img1.clone()) } else { (img1.clone(), img2) };
             h_flex()
                 .gap_2()
                 .h_full()
@@ -437,12 +627,27 @@ pub fn render_comic_view<V: 'static>(
                 .child(img(right).max_w_1_2().max_h_full().object_fit(ObjectFit::Contain))
                 .into_any_element()
         } else {
-            fit_el(img1).into_any_element()
+            fit_el(img1.clone()).into_any_element()
         };
+        let filter_tint: Option<Rgba> = match state.filter_mode {
+            ComicFilter::Normal => None,
+            ComicFilter::Warm => Some(rgba(0xf59e0b18)),
+            ComicFilter::HighContrast => Some(rgba(0x00000022)),
+            ComicFilter::Invert => Some(rgba(0xffffff28)),
+        };
+        let cb_hover_loupe = on_mut.clone();
+        let cb_wheel_step = on_mut.clone();
+        let loupe_on = state.loupe_on;
+        let loupe_pos = state.loupe_pos;
+        let loupe_zoom = state.loupe_zoom;
+        let debounce_ms = state.wheel_debounce_ms;
+        let wheel_inv = state.wheel_invert;
+        let is_webtoon = state.webtoon_mode;
+        let _ = &cb_w_page;
         div()
             .id("cv-stage")
             .track_scroll(&state.stage_scroll)
-        .overflow_scroll()
+            .relative()
             .flex_1()
             .min_w_0()
             .min_h_0()
@@ -453,27 +658,34 @@ pub fn render_comic_view<V: 'static>(
             .items_start()
             .justify_center()
             .p_3()
+            .on_mouse_move(cx.listener(move |v, ev: &MouseMoveEvent, _, cx| {
+                if loupe_on {
+                    let pos = (f32::from(ev.position.x), f32::from(ev.position.y));
+                    cb_hover_loupe(v, Box::new(move |s| s.loupe_pos = Some(pos)), cx);
+                }
+            }))
             .on_scroll(cx.listener(move |v, ev: &ScrollEvent, _, cx| {
                 let dy = match ev.delta {
-                    ScrollDelta::Pixels(p) => f32::from(p.y) / 100.0,
-                    ScrollDelta::Lines(l) => l.y / 3.0,
+                    ScrollDelta::Pixels(p) => f32::from(p.y),
+                    ScrollDelta::Lines(l) => l.y * 24.0,
                 };
-                if dy == 0.0 {
+                if dy.abs() < 0.01 {
                     return;
                 }
                 if ev.modifiers.control {
-                    let factor = 1.15_f32.powf(dy.clamp(-3.0, 3.0));
+                    let factor = 1.15_f32.powf((dy / 100.0).clamp(-3.0, 3.0));
                     cb_w_zoom(v, (cur_zoom * factor).clamp(0.25, 4.0), cx);
                     cx.stop_propagation();
-                } else if matches!(fit_mode, ComicFitMode::FitPage | ComicFitMode::FitHeight) {
-                    let next = if dy < 0.0 {
-                        (cur + step_size).min(total.saturating_sub(1))
-                    } else {
-                        cur.saturating_sub(step_size)
-                    };
-                    if next != cur {
-                        cb_w_page(v, next, cx);
-                    }
+                } else if !is_webtoon && matches!(fit_mode, ComicFitMode::FitPage | ComicFitMode::FitHeight) {
+                    cb_wheel_step(v, Box::new(move |s| {
+                        let elapsed = s.last_wheel_step.lock().ok().and_then(|g| g.map(|t| t.elapsed().as_millis()));
+                        if let Some(step) = should_step_page(elapsed, debounce_ms, dy, wheel_inv) {
+                            if let Ok(mut g) = s.last_wheel_step.lock() {
+                                *g = Some(std::time::Instant::now());
+                            }
+                            s.step_page(step);
+                        }
+                    }), cx);
                     cx.stop_propagation();
                 }
             }))
@@ -500,6 +712,30 @@ pub fn render_comic_view<V: 'static>(
                 }
             }))
             .child(content)
+            .when_some(filter_tint, |d, tint| {
+                d.child(div().absolute().inset_0().bg(tint))
+            })
+            .when(loupe_on && loupe_pos.is_some(), |d| {
+                let (lx, ly) = loupe_pos.unwrap_or((200.0, 200.0));
+                let sz = 160.0;
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px((lx - sz * 0.5 - if show_sidebar { 220.0 } else { 0.0 }).max(8.0)))
+                        .top(px((ly - sz * 0.5 - 80.0).max(8.0)))
+                        .w(px(sz))
+                        .h(px(sz))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(p.accent)
+                        .bg(p.window_bg)
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(img(img1).w(px(sz * loupe_zoom)).h(px(sz * loupe_zoom)).object_fit(ObjectFit::Cover)),
+                )
+            })
             .into_any_element()
     } else {
         div()

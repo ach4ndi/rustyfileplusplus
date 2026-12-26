@@ -10,7 +10,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rf_core::folderanalyze::adv_rename::{
-    ActionStep, BatchMode, META_VARS, RenameAction, RenameProfile, TagContext, UndoBatch, UndoEntry, apply_pipeline, check_conflicts, long_path,
+    ActionStep, BatchMode, DeleteMode, META_VARS, MatchPos, RandomMethod, RenameAction, RenameProfile, TagContext, UndoBatch, UndoEntry, apply_pipeline, check_conflicts, long_path,
 };
 use rf_core::format;
 
@@ -49,7 +49,78 @@ pub struct RenameEntry {
     pub path: PathBuf,
     pub is_dir: bool,
     pub size: u64,
+    pub modified_epoch: Option<i64>,
+    pub created_epoch: Option<i64>,
+    pub id3: Option<(String, String, String, String, String)>,
+    pub exif: Option<(String, String)>,
+    pub epub: Option<(String, String, String)>,
     pub checked: bool,
+}
+
+fn sys_time_epoch(t: std::io::Result<std::time::SystemTime>) -> Option<i64> {
+    let st = t.ok()?;
+    match st.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => Some(d.as_secs() as i64),
+        Err(e) => Some(-(e.duration().as_secs() as i64)),
+    }
+}
+
+fn entry_from_path(p: PathBuf) -> RenameEntry {
+    let meta = std::fs::metadata(&p).ok();
+    let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+    let id3 = if !is_dir && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3")) {
+        rf_core::folderanalyze::adv_rename::read_id3v1_tags(&p)
+    } else {
+        None
+    };
+    let exif = if !is_dir && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg")) {
+        rf_core::folderanalyze::adv_rename::read_jpeg_exif_tags(&p)
+    } else {
+        None
+    };
+    let epub = if !is_dir && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("epub")) {
+        read_epub_opf_tags(&p)
+    } else {
+        None
+    };
+    RenameEntry {
+        is_dir,
+        size: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+        modified_epoch: meta.as_ref().and_then(|m| sys_time_epoch(m.modified())),
+        created_epoch: meta.as_ref().and_then(|m| sys_time_epoch(m.created())),
+        id3,
+        exif,
+        epub,
+        checked: true,
+        path: p,
+    }
+}
+
+fn read_epub_opf_tags(path: &std::path::Path) -> Option<(String, String, String)> {
+    let items = rf_archive::list(path).ok()?;
+    let opf_name = items
+        .into_iter()
+        .find(|e| e.path.to_ascii_lowercase().ends_with(".opf"))?
+        .path;
+    let tmp = std::env::temp_dir().join(format!(
+        "rf_epub_opf_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+    ));
+    let opts = rf_archive::Options {
+        only: vec![opf_name.clone()],
+        max_bytes: Some(2 * 1024 * 1024),
+        ..Default::default()
+    };
+    let mut parsed = None;
+    if rf_archive::extract_with(path, &tmp, &opts, &mut |_| {}, &|| false).is_ok() {
+        let extracted = tmp.join(opf_name.replace('/', std::path::MAIN_SEPARATOR_STR));
+        if let Ok(xml) = std::fs::read_to_string(&extracted) {
+            parsed = rf_core::folderanalyze::adv_rename::parse_opf_metadata(&xml);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    parsed
 }
 
 pub struct AdvRenameState {
@@ -64,6 +135,8 @@ pub struct AdvRenameState {
     pub filter_folders: bool,
     pub show_meta_picker: bool,
     pub show_add_menu: bool,
+    pub bottom_h: f32,
+    pub left_w: f32,
     pub log: Vec<String>,
     pub undo_stack: Vec<UndoBatch>,
     pub redo_stack: Vec<UndoBatch>,
@@ -80,30 +153,12 @@ impl AdvRenameState {
     pub fn new(base_dir: PathBuf) -> Self {
         let staged = take_next_inputs().unwrap_or_default();
         let entries = if !staged.is_empty() {
-            staged
-                .into_iter()
-                .map(|p| {
-                    let meta = std::fs::metadata(&p).ok();
-                    RenameEntry {
-                        is_dir: meta.as_ref().is_some_and(|m| m.is_dir()),
-                        size: meta.map(|m| m.len()).unwrap_or(0),
-                        checked: true,
-                        path: p,
-                    }
-                })
-                .collect()
+            staged.into_iter().map(entry_from_path).collect()
         } else {
             let mut out = Vec::new();
             if let Ok(rd) = std::fs::read_dir(&base_dir) {
                 for e in rd.flatten().take(500) {
-                    let p = e.path();
-                    let meta = e.metadata().ok();
-                    out.push(RenameEntry {
-                        is_dir: meta.as_ref().is_some_and(|m| m.is_dir()),
-                        size: meta.map(|m| m.len()).unwrap_or(0),
-                        checked: true,
-                        path: p,
-                    });
+                    out.push(entry_from_path(e.path()));
                 }
             }
             out
@@ -123,6 +178,8 @@ impl AdvRenameState {
             filter_folders: true,
             show_meta_picker: false,
             show_add_menu: false,
+            bottom_h: 240.0,
+            left_w: 310.0,
             log: vec!["Advanced Bulk Rename ready.".into()],
             undo_stack: load_history(),
             redo_stack: Vec::new(),
@@ -179,7 +236,7 @@ impl AdvRenameState {
         match &st.action {
             RenameAction::Replace { find, replace, .. } => (find.clone(), replace.clone(), String::new()),
             RenameAction::NewName { template, .. } => (template.clone(), String::new(), String::new()),
-            RenameAction::Remove { start, count, .. } => (start.to_string(), count.to_string(), String::new()),
+            RenameAction::Remove { start, count, anchor, .. } => (start.to_string(), count.to_string(), anchor.clone()),
             RenameAction::RemovePattern { pattern, .. } => (pattern.clone(), String::new(), String::new()),
             RenameAction::Add { text, index, .. } => (text.clone(), index.to_string(), String::new()),
             RenameAction::MovePart { from, count, to, .. } => (from.to_string(), count.to_string(), to.to_string()),
@@ -193,8 +250,12 @@ impl AdvRenameState {
             RenameAction::Renumber { prefix, suffix, start, .. } => (prefix.clone(), suffix.clone(), start.to_string()),
             RenameAction::Swap { separator, .. } => (separator.clone(), String::new(), String::new()),
             RenameAction::ChangeExt { new_ext } => (new_ext.clone(), String::new(), String::new()),
-            RenameAction::Random { length, .. } => (length.to_string(), String::new(), String::new()),
+            RenameAction::Random { length, prefix, suffix, .. } => (length.to_string(), prefix.clone(), suffix.clone()),
             RenameAction::CaptureTemp { start, count, .. } => (start.to_string(), count.to_string(), String::new()),
+            RenameAction::DateTime { mask, offset_secs, .. } => (mask.clone(), offset_secs.to_string(), String::new()),
+            RenameAction::Mp3Tag { mask, .. } => (mask.clone(), String::new(), String::new()),
+            RenameAction::ExifInfo { mask, offset_secs, .. } => (mask.clone(), offset_secs.to_string(), String::new()),
+            RenameAction::EpubInfo { mask, .. } => (mask.clone(), String::new(), String::new()),
             RenameAction::ChangeCase { .. } => (String::new(), String::new(), String::new()),
         }
     }
@@ -207,9 +268,10 @@ impl AdvRenameState {
                 if slot == 0 { *find = val; } else if slot == 1 { *replace = val; }
             }
             RenameAction::NewName { template, .. } => if slot == 0 { *template = val; },
-            RenameAction::Remove { start, count, .. } => {
+            RenameAction::Remove { start, count, anchor, .. } => {
                 if slot == 0 { if let Ok(n) = val.parse() { *start = n; } }
                 else if slot == 1 { if let Ok(n) = val.parse() { *count = n; } }
+                else if slot == 2 { *anchor = val; }
             }
             RenameAction::RemovePattern { pattern, .. } => if slot == 0 { *pattern = val; },
             RenameAction::Add { text, index, .. } => {
@@ -243,13 +305,23 @@ impl AdvRenameState {
             }
             RenameAction::Swap { separator, .. } => if slot == 0 { *separator = val; },
             RenameAction::ChangeExt { new_ext } => if slot == 0 { *new_ext = val; },
-            RenameAction::Random { length, .. } => {
+            RenameAction::Random { length, prefix, suffix, .. } => {
                 if slot == 0 { if let Ok(n) = val.parse::<usize>() { *length = n.clamp(1, 64); } }
+                else if slot == 1 { *prefix = val; }
+                else if slot == 2 { *suffix = val; }
             }
             RenameAction::CaptureTemp { start, count, .. } => {
                 if slot == 0 { if let Ok(n) = val.parse() { *start = n; } }
                 else if slot == 1 { if let Ok(n) = val.parse() { *count = n; } }
             }
+            RenameAction::DateTime { mask, offset_secs, .. } => {
+                if slot == 0 { *mask = val; } else if slot == 1 { if let Ok(n) = val.parse() { *offset_secs = n; } }
+            }
+            RenameAction::Mp3Tag { mask, .. } => if slot == 0 { *mask = val; },
+            RenameAction::ExifInfo { mask, offset_secs, .. } => {
+                if slot == 0 { *mask = val; } else if slot == 1 { if let Ok(n) = val.parse() { *offset_secs = n; } }
+            }
+            RenameAction::EpubInfo { mask, .. } => if slot == 0 { *mask = val; },
             RenameAction::ChangeCase { .. } => {}
         }
     }
@@ -261,7 +333,11 @@ impl AdvRenameState {
         let mut changed_files = 0usize;
         let mut changed_folders = 0usize;
 
+        let sep_folders = self.steps.iter().any(|st| st.enabled && matches!(st.action, RenameAction::Renumber { sep_folders: true, .. }));
+        let sep_filetypes = self.steps.iter().any(|st| st.enabled && matches!(st.action, RenameAction::Renumber { sep_filetypes: true, .. }));
         let mut active_idx = 0usize;
+        let mut dir_counts: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
+        let mut ext_counts: std::collections::HashMap<(PathBuf, String), usize> = std::collections::HashMap::new();
         for (i, e) in self.entries.iter().enumerate() {
             if (e.is_dir && !self.filter_folders) || (!e.is_dir && !self.filter_files) {
                 excluded += 1;
@@ -270,15 +346,50 @@ impl AdvRenameState {
             let old_name = e.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let dir = e.path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| self.base_dir.clone());
             let dir_name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let ext_key = e.path.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let item_idx = if e.checked {
+                let idx = if sep_filetypes {
+                    let c = ext_counts.entry((dir.clone(), ext_key)).or_insert(0);
+                    let v = *c;
+                    *c += 1;
+                    v
+                } else if sep_folders {
+                    let c = dir_counts.entry(dir.clone()).or_insert(0);
+                    let v = *c;
+                    *c += 1;
+                    v
+                } else {
+                    let v = active_idx;
+                    active_idx += 1;
+                    v
+                };
+                idx
+            } else {
+                active_idx
+            };
+            let (id3_title, id3_artist, id3_album, id3_year, id3_track) = e.id3.clone().unwrap_or_default();
+            let (exif_datetime, exif_model) = e.exif.clone().unwrap_or_default();
+            let (epub_title, epub_author, epub_year) = e.epub.clone().unwrap_or_default();
             let mut ctx = TagContext {
-                index: active_idx,
+                index: item_idx,
                 size: e.size,
                 is_dir: e.is_dir,
                 dir_name,
+                modified_epoch: e.modified_epoch,
+                created_epoch: e.created_epoch,
+                id3_title,
+                id3_artist,
+                id3_album,
+                id3_year,
+                id3_track,
+                exif_datetime,
+                exif_model,
+                epub_title,
+                epub_author,
+                epub_year,
                 ..Default::default()
             };
             let new_name = if e.checked {
-                active_idx += 1;
                 apply_pipeline(&old_name, &self.steps, &mut ctx)
             } else {
                 old_name.clone()
@@ -394,6 +505,24 @@ impl AdvRenameState {
         }
     }
 
+    pub fn export_preview_csv(&mut self) {
+        let (rows, _, _, _, _, _) = self.preview();
+        let mut csv = String::from("OldName,NewName,Status,Folder\n");
+        let esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+        for (idx, new_name, err, changed) in rows {
+            let en = &self.entries[idx];
+            let old = en.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let dir = en.path.parent().map(|d| d.display().to_string()).unwrap_or_default();
+            let status = if let Some(e) = err { e } else if changed { "Changed".into() } else { "Same".into() };
+            csv.push_str(&format!("{},{},{},{}\n", esc(&old), esc(&new_name), esc(&status), esc(&dir)));
+        }
+        let out = self.base_dir.join("adv_rename_preview.csv");
+        match std::fs::write(&out, csv) {
+            Ok(()) => self.notice = Some(format!("Exported preview to {}", out.display())),
+            Err(e) => self.notice = Some(format!("Export failed: {e}")),
+        }
+    }
+
     pub fn load_profile(&mut self) {
         let Some(dir) = crate::settings::app_dir() else { return };
         let p = dir.join("adv_rename_profile.json");
@@ -455,9 +584,96 @@ pub fn render_adv_rename<V: 'static>(
         .bg(p.window_bg)
         .child(btn("ar-mode", format!("Mode: {} ▾", state.mode.label()), false, Box::new(|s| s.mode = s.mode.next()), cx))
         .child(btn("ar-meta", "Meta-Vars ▾".into(), state.show_meta_picker, Box::new(|s| s.show_meta_picker = !s.show_meta_picker), cx))
+        .child({
+            let cb_af = on_mut.clone();
+            div()
+                .id("ar-add-files")
+                .px_2()
+                .py_1()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(p.divider)
+                .bg(p.pressed)
+                .text_xs()
+                .text_color(p.text)
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    let cb = cb_af.clone();
+                    let rx = cx.prompt_for_paths(PathPromptOptions {
+                        files: true,
+                        directories: false,
+                        multiple: true,
+                        prompt: Some("Add files to Advanced Bulk Rename".into()),
+                    });
+                    cx.spawn(async move |this, cx| {
+                        if let Ok(Ok(Some(paths))) = rx.await {
+                            let _ = this.update(cx, |v, cx| {
+                                cb(v, Box::new(move |s| {
+                                    for p in paths {
+                                        if !s.entries.iter().any(|e| e.path == p) {
+                                            s.entries.push(entry_from_path(p));
+                                        }
+                                    }
+                                }), cx);
+                            });
+                        }
+                    })
+                    .detach();
+                }))
+                .child("+ Files…")
+        })
+        .child({
+            let cb_ad = on_mut.clone();
+            div()
+                .id("ar-add-dir")
+                .px_2()
+                .py_1()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(p.divider)
+                .bg(p.pressed)
+                .text_xs()
+                .text_color(p.text)
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    let cb = cb_ad.clone();
+                    let rx = cx.prompt_for_paths(PathPromptOptions {
+                        files: false,
+                        directories: true,
+                        multiple: true,
+                        prompt: Some("Add folder(s) to Advanced Bulk Rename".into()),
+                    });
+                    cx.spawn(async move |this, cx| {
+                        if let Ok(Ok(Some(paths))) = rx.await {
+                            let _ = this.update(cx, |v, cx| {
+                                cb(v, Box::new(move |s| {
+                                    for dir in paths {
+                                        if let Ok(rd) = std::fs::read_dir(&dir) {
+                                            for ent in rd.flatten().take(500) {
+                                                let ep = ent.path();
+                                                if !s.entries.iter().any(|e| e.path == ep) {
+                                                    s.entries.push(entry_from_path(ep));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }), cx);
+                            });
+                        }
+                    })
+                    .detach();
+                }))
+                .child("+ Folder…")
+        })
+        .child(btn("ar-chk-all", "All".into(), false, Box::new(|s| { for e in &mut s.entries { e.checked = true; } }), cx))
+        .child(btn("ar-chk-none", "None".into(), false, Box::new(|s| { for e in &mut s.entries { e.checked = false; } }), cx))
+        .child(btn("ar-clr-unchk", "Clear Unchecked".into(), false, Box::new(|s| { s.entries.retain(|e| e.checked); }), cx))
         .child(div().flex_1())
         .child(btn("ar-prof-s", "★ Save Profile".into(), false, Box::new(|s| s.save_profile()), cx))
         .child(btn("ar-prof-l", "Load Profile".into(), false, Box::new(|s| s.load_profile()), cx))
+        .child(btn("ar-exp-csv", "Export CSV".into(), false, Box::new(|s| s.export_preview_csv()), cx))
         .child(btn("ar-undo", format!("↺ Undo ({})", state.undo_stack.len()), false, Box::new(|s| s.undo_last()), cx))
         .child(btn("ar-redo", format!("↻ Redo ({})", state.redo_stack.len()), false, Box::new(|s| s.redo_last()), cx))
         .child({
@@ -665,86 +881,116 @@ pub fn render_adv_rename<V: 'static>(
     }
 
     let bot_left = v_flex()
-        .w(px(270.))
+        .w(px(state.left_w))
         .flex_shrink_0()
         .h_full()
+        .overflow_hidden()
         .p_2()
         .gap_1p5()
         .border_r_1()
         .border_color(p.divider)
         .child(
             h_flex()
+                .flex_shrink_0()
                 .gap_1()
                 .items_center()
                 .flex_wrap()
                 .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Actions:"))
                 .child(div().flex_1())
-                .child(btn("ar-add-toggle", "+ Add Action ▾".into(), state.show_add_menu, Box::new(|s| s.show_add_menu = !s.show_add_menu), cx))
+                .child(btn("ar-bh-dn", "−".into(), false, Box::new(|s| s.bottom_h = (s.bottom_h - 40.0).clamp(180.0, 500.0)), cx))
+                .child(btn("ar-bh-up", "+".into(), false, Box::new(|s| s.bottom_h = (s.bottom_h + 40.0).clamp(180.0, 500.0)), cx))
+                .child(btn("ar-lw-tg", "↔".into(), state.left_w > 340.0, Box::new(|s| s.left_w = if s.left_w > 340.0 { 310.0 } else { 420.0 }), cx))
+                .child({
+                    let weak = cx.entity().downgrade();
+                    let cb = on_mut.clone();
+                    div()
+                        .id("ar-add-toggle")
+                        .px_2p5()
+                        .py_1()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(p.divider)
+                        .bg(p.pressed)
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.hover))
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            use crate::fluent_menu::{self, Item, Menu, MenuIcon};
+                            use gpui_kit::assets::IconName as L;
+                            let mk = |label: &'static str, key: &'static str, icon: L| {
+                                let w = weak.clone();
+                                let cb_i = cb.clone();
+                                Item::action(label, MenuIcon::Lucide(icon), move |_, cx| {
+                                    let cb_inner = cb_i.clone();
+                                    let _ = w.update(cx, |v, cx| {
+                                        cb_inner(v, Box::new(move |s| {
+                                            s.steps.push(ActionStep { enabled: true, action: RenameAction::default_of(key) });
+                                            s.selected_step = s.steps.len().saturating_sub(1);
+                                            s.inputs_synced_step = None;
+                                            s.show_add_menu = false;
+                                        }), cx);
+                                    });
+                                })
+                            };
+                            let items = vec![
+                                mk("New Name (Tags)", "NewName", L::PencilLine),
+                                mk("New Case", "ChangeCase", L::WandSparkles),
+                                mk("From List", "FromList", L::FileText),
+                                mk("Change Extension", "ChangeExt", L::Copy),
+                                Item::Separator,
+                                mk("Replace / Regex", "Replace", L::GitCompareArrows),
+                                mk("List Replace", "ListReplace", L::Database),
+                                mk("Add / Insert", "Add", L::FolderPlus),
+                                mk("Move Part", "MovePart", L::Activity),
+                                mk("Swap", "Swap", L::GitCompareArrows),
+                                Item::Separator,
+                                mk("Remove / Crop", "Remove", L::Scissors),
+                                mk("Remove Pattern", "RemovePattern", L::Trash),
+                                mk("Trim", "Trim", L::FolderMinus),
+                                Item::Separator,
+                                mk("Renumber", "Renumber", L::Hash),
+                                mk("Random", "Random", L::ShieldAlert),
+                                mk("Capture <Temp>", "CaptureTemp", L::Clipboard),
+                                Item::Separator,
+                                mk("Use Date & Time", "DateTime", L::CalendarClock),
+                                mk("Use MP3 / ID3 Tag", "Mp3Tag", L::Clock),
+                                mk("Use EXIF Info", "ExifInfo", L::HeartPulse),
+                                mk("Use EPUB Info", "EpubInfo", L::FileText),
+                            ];
+                            fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+                        }))
+                        .child("+ Add Action ▾")
+                })
                 .child(btn("ar-st-up", "↑".into(), false, Box::new(|s| {
                     if s.selected_step > 0 && s.selected_step < s.steps.len() {
                         s.steps.swap(s.selected_step, s.selected_step - 1);
                         s.selected_step -= 1;
+                        s.inputs_synced_step = None;
                     }
                 }), cx))
                 .child(btn("ar-st-dn", "↓".into(), false, Box::new(|s| {
                     if s.selected_step + 1 < s.steps.len() {
                         s.steps.swap(s.selected_step, s.selected_step + 1);
                         s.selected_step += 1;
+                        s.inputs_synced_step = None;
+                    }
+                }), cx))
+                .child(btn("ar-dup-st", "⧉".into(), false, Box::new(|s| {
+                    if let Some(cur) = s.steps.get(s.selected_step).cloned() {
+                        s.steps.insert(s.selected_step + 1, cur);
+                        s.selected_step += 1;
+                        s.inputs_synced_step = None;
                     }
                 }), cx))
                 .child(btn("ar-del-st", "×".into(), false, Box::new(|s| {
                     if !s.steps.is_empty() && s.selected_step < s.steps.len() {
                         s.steps.remove(s.selected_step);
                         s.selected_step = s.selected_step.saturating_sub(1);
+                        s.inputs_synced_step = None;
                     }
                 }), cx)),
         )
-        .when(state.show_add_menu, |d| {
-            let kinds: [(&'static str, &'static str); 15] = [
-                ("NewName", "New Name (Tags)"),
-                ("ChangeCase", "New Case"),
-                ("Remove", "Remove / Crop"),
-                ("RemovePattern", "Remove Pattern"),
-                ("Replace", "Replace / Regex"),
-                ("Add", "Add / Insert"),
-                ("MovePart", "Move Part"),
-                ("FromList", "From List"),
-                ("ListReplace", "List Replace"),
-                ("Trim", "Trim"),
-                ("Renumber", "Renumber"),
-                ("Swap", "Swap"),
-                ("ChangeExt", "Change Extension"),
-                ("Random", "Random"),
-                ("CaptureTemp", "Capture <Temp>"),
-            ];
-            let mut grid = h_flex().gap_1().flex_wrap().p_1p5().rounded(theme::RADIUS_SM).border_1().border_color(p.divider).bg(p.pressed);
-            for (i, (key, label)) in kinds.into_iter().enumerate() {
-                let cb = on_mut.clone();
-                grid = grid.child(
-                    div()
-                        .id(("ar-ak", i))
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded(theme::RADIUS_SM)
-                        .border_1()
-                        .border_color(p.divider)
-                        .bg(p.window_bg)
-                        .text_xs()
-                        .text_color(p.text)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(p.hover))
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            cb(v, Box::new(move |s| {
-                                s.steps.push(ActionStep { enabled: true, action: RenameAction::default_of(key) });
-                                s.selected_step = s.steps.len().saturating_sub(1);
-                                s.show_add_menu = false;
-                            }), cx);
-                        }))
-                        .child(label),
-                );
-            }
-            d.child(grid)
-        })
         .child(act_list);
 
     // Bottom-right Action Settings (What to replace? | What to replace with?)
@@ -752,22 +998,41 @@ pub fn render_adv_rename<V: 'static>(
     let sel_idx = state.selected_step;
     let bot_right = if let Some(st) = cur_step {
         let right_controls: AnyElement = match &st.action {
-            RenameAction::Renumber { prefix, suffix, num_type, start, step, pad, sep_folders, sep_filetypes, .. } => v_flex()
+            RenameAction::Renumber { num_type, step, pad, sep_folders, sep_filetypes, replace_whole, .. } => v_flex()
                 .gap_1p5()
-                .child(div().text_xs().text_color(p.text_secondary).child(format!("Prefix: '{prefix}'  ·  Type: {}  ·  Suffix: '{suffix}'", num_type.label())))
-                .child(div().text_xs().text_color(p.text_secondary).child(format!("Initial value: {:0width$}  ·  Step: {step}", start, width = (*pad).max(1))))
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(80.)).text_xs().text_color(p.text_secondary).child("Prefix:")).child(div().flex_1().child(Input::new(&a)))))
+                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(80.)).text_xs().text_color(p.text_secondary).child("Suffix:")).child(div().flex_1().child(Input::new(&b)))))
+                .when_some(state.input_c.clone(), |d, c| d.child(h_flex().gap_2().items_center().child(div().w(px(80.)).text_xs().text_color(p.text_secondary).child("Initial val:")).child(div().w(px(100.)).child(Input::new(&c)))))
                 .child(
                     h_flex()
                         .gap_1p5()
                         .flex_wrap()
+                        .items_center()
                         .child(btn("ar-nt", format!("Type: {}", num_type.label()), false, Box::new(move |s| {
                             if let Some(ActionStep { action: RenameAction::Renumber { num_type, .. }, .. }) = s.steps.get_mut(sel_idx) {
                                 *num_type = num_type.next();
                             }
                         }), cx))
-                        .child(btn("ar-p-up", "Start +1".into(), false, Box::new(move |s| {
-                            if let Some(ActionStep { action: RenameAction::Renumber { start, .. }, .. }) = s.steps.get_mut(sel_idx) {
-                                *start += 1;
+                        .child(btn("ar-st-dn", "Step −".into(), false, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::Renumber { step, .. }, .. }) = s.steps.get_mut(sel_idx) {
+                                *step = (*step - 1).max(1);
+                            }
+                        }), cx))
+                        .child(div().text_xs().text_color(p.text_secondary).child(format!("Step: {step}")))
+                        .child(btn("ar-st-up2", "Step +".into(), false, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::Renumber { step, .. }, .. }) = s.steps.get_mut(sel_idx) {
+                                *step += 1;
+                            }
+                        }), cx))
+                        .child(btn("ar-pd-dn", "Pad −".into(), false, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::Renumber { pad, .. }, .. }) = s.steps.get_mut(sel_idx) {
+                                *pad = pad.saturating_sub(1);
+                            }
+                        }), cx))
+                        .child(div().text_xs().text_color(p.text_secondary).child(format!("Pad: {pad}")))
+                        .child(btn("ar-pd-up", "Pad +".into(), false, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::Renumber { pad, .. }, .. }) = s.steps.get_mut(sel_idx) {
+                                *pad = (*pad + 1).min(10);
                             }
                         }), cx))
                         .child(btn("ar-sf", format!("[{}] Folders", if *sep_folders { "✓" } else { " " }), *sep_folders, Box::new(move |s| {
@@ -778,6 +1043,11 @@ pub fn render_adv_rename<V: 'static>(
                         .child(btn("ar-st", format!("[{}] File types", if *sep_filetypes { "✓" } else { " " }), *sep_filetypes, Box::new(move |s| {
                             if let Some(ActionStep { action: RenameAction::Renumber { sep_filetypes, .. }, .. }) = s.steps.get_mut(sel_idx) {
                                 *sep_filetypes = !*sep_filetypes;
+                            }
+                        }), cx))
+                        .child(btn("ar-rw", format!("[{}] Replace whole name", if *replace_whole { "✓" } else { " " }), *replace_whole, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::Renumber { replace_whole, .. }, .. }) = s.steps.get_mut(sel_idx) {
+                                *replace_whole = !*replace_whole;
                             }
                         }), cx)),
                 )
@@ -799,8 +1069,17 @@ pub fn render_adv_rename<V: 'static>(
                             }), cx)
                         })),
                 )
+                .child(
+                    h_flex().gap_1p5().items_center().child(
+                        btn("ar-cc-tgt", format!("Apply to: {}", target.label()), false, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::ChangeCase { target, .. }, .. }) = s.steps.get_mut(sel_idx) {
+                                *target = target.next();
+                            }
+                        }), cx),
+                    ),
+                )
                 .into_any_element(),
-            RenameAction::Replace { case_sensitive, regex, all, target, .. } => v_flex()
+            RenameAction::Replace { case_sensitive, regex, all, target, wildcards, position, .. } => v_flex()
                 .gap_1p5()
                 .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Search for:")).child(div().flex_1().child(Input::new(&a)))))
                 .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Replace by:")).child(div().flex_1().child(Input::new(&b)))))
@@ -814,38 +1093,303 @@ pub fn render_adv_rename<V: 'static>(
                         .child(btn("ar-rep-cs", format!("[{}] Case sensitive", if *case_sensitive { "✓" } else { " " }), *case_sensitive, Box::new(move |s| {
                             if let Some(ActionStep { action: RenameAction::Replace { case_sensitive, .. }, .. }) = s.steps.get_mut(sel_idx) { *case_sensitive = !*case_sensitive; }
                         }), cx))
+                        .child(btn("ar-rep-wc", format!("[{}] Wildcards (*,?)", if *wildcards { "✓" } else { " " }), *wildcards, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::Replace { wildcards, regex, .. }, .. }) = s.steps.get_mut(sel_idx) {
+                                *wildcards = !*wildcards;
+                                if *wildcards { *regex = false; }
+                            }
+                        }), cx))
                         .child(btn("ar-rep-re", format!("[{}] Use regex", if *regex { "✓" } else { " " }), *regex, Box::new(move |s| {
-                            if let Some(ActionStep { action: RenameAction::Replace { regex, .. }, .. }) = s.steps.get_mut(sel_idx) { *regex = !*regex; }
+                            if let Some(ActionStep { action: RenameAction::Replace { regex, wildcards, .. }, .. }) = s.steps.get_mut(sel_idx) {
+                                *regex = !*regex;
+                                if *regex { *wildcards = false; }
+                            }
                         }), cx))
                         .child(btn("ar-rep-tgt", format!("Apply to: {}", target.label()), false, Box::new(move |s| {
                             if let Some(ActionStep { action: RenameAction::Replace { target, .. }, .. }) = s.steps.get_mut(sel_idx) { *target = target.next(); }
+                        }), cx))
+                        .child(btn("ar-rep-pos", format!("Match: {}", position.label()), *position != MatchPos::Anywhere, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::Replace { position, .. }, .. }) = s.steps.get_mut(sel_idx) { *position = position.next(); }
                         }), cx)),
                 )
                 .into_any_element(),
-            other => {
-                let (la, lb, lc) = match other {
-                    RenameAction::NewName { .. } => (Some("Template:"), None, None),
-                    RenameAction::Remove { .. } => (Some("Start index:"), Some("Delete count:"), None),
-                    RenameAction::RemovePattern { .. } => (Some("Pattern:"), None, None),
-                    RenameAction::Add { .. } => (Some("Insert text:"), Some("At index:"), None),
-                    RenameAction::MovePart { .. } => (Some("From index:"), Some("Count:"), Some("To index:")),
-                    RenameAction::FromList { .. } => (Some("Names list:"), None, None),
-                    RenameAction::ListReplace { .. } => (Some("old=new; ...:"), None, None),
-                    RenameAction::Trim { .. } => (Some("Trim chars:"), None, None),
-                    RenameAction::Swap { .. } => (Some("Separator:"), None, None),
-                    RenameAction::ChangeExt { .. } => (Some("New ext:"), None, None),
-                    RenameAction::Random { .. } => (Some("Length:"), None, None),
-                    RenameAction::CaptureTemp { .. } => (Some("Start index:"), Some("Length:"), None),
-                    _ => (None, None, None),
-                };
-                v_flex()
-                    .gap_1p5()
-                    .when_some(la.zip(state.input_a.clone()), |d, (lbl, inp)| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child(lbl)).child(div().flex_1().child(Input::new(&inp)))))
-                    .when_some(lb.zip(state.input_b.clone()), |d, (lbl, inp)| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child(lbl)).child(div().flex_1().child(Input::new(&inp)))))
-                    .when_some(lc.zip(state.input_c.clone()), |d, (lbl, inp)| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child(lbl)).child(div().flex_1().child(Input::new(&inp)))))
-                    .child(div().text_xs().text_color(p.text_tertiary).child(other.summary()))
-                    .into_any_element()
-            }
+            RenameAction::NewName { keep_ext, .. } => v_flex()
+                .gap_1p5()
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Template:")).child(div().flex_1().child(Input::new(&a)))))
+                .child(btn("ar-nn-ke", format!("[{}] Keep extension", if *keep_ext { "✓" } else { " " }), *keep_ext, Box::new(move |s| {
+                    if let Some(ActionStep { action: RenameAction::NewName { keep_ext, .. }, .. }) = s.steps.get_mut(sel_idx) { *keep_ext = !*keep_ext; }
+                }), cx))
+                .child(div().text_xs().text_color(p.text_tertiary).child("Notes: <Name>, <Ext>, <Inc Nr:1>, <DirName>, <Temp>, <Env:VAR>"))
+                .into_any_element(),
+            RenameAction::Remove { backwards, crop, target, mode, .. } => v_flex()
+                .gap_1p5()
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child(if *mode == DeleteMode::FromPosition { "Position:" } else { "Offset:" })).child(div().flex_1().child(Input::new(&a)))))
+                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Count:")).child(div().flex_1().child(Input::new(&b)))))
+                .when(*mode != DeleteMode::FromPosition, |d| {
+                    d.when_some(state.input_c.clone(), |d2, c| d2.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("String:")).child(div().flex_1().child(Input::new(&c)))))
+                })
+                .child(
+                    h_flex().gap_1p5().flex_wrap()
+                        .child(btn("ar-rm-md", format!("Mode: {}", mode.label()), *mode != DeleteMode::FromPosition, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::Remove { mode, .. }, .. }) = s.steps.get_mut(sel_idx) { *mode = mode.next(); }
+                        }), cx))
+                        .when(*mode == DeleteMode::FromPosition, |d| {
+                            d.child(btn("ar-rm-bk", format!("[{}] From end", if *backwards { "✓" } else { " " }), *backwards, Box::new(move |s| {
+                                if let Some(ActionStep { action: RenameAction::Remove { backwards, .. }, .. }) = s.steps.get_mut(sel_idx) { *backwards = !*backwards; }
+                            }), cx))
+                        })
+                        .child(btn("ar-rm-cr", format!("[{}] Crop (keep slice)", if *crop { "✓" } else { " " }), *crop, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::Remove { crop, .. }, .. }) = s.steps.get_mut(sel_idx) { *crop = !*crop; }
+                        }), cx))
+                        .child(btn("ar-rm-tg", format!("Apply to: {}", target.label()), false, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::Remove { target, .. }, .. }) = s.steps.get_mut(sel_idx) { *target = target.next(); }
+                        }), cx)),
+                )
+                .into_any_element(),
+            RenameAction::RemovePattern { case_sensitive, all, target, .. } => v_flex()
+                .gap_1p5()
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Pattern:")).child(div().flex_1().child(Input::new(&a)))))
+                .child(
+                    h_flex().gap_1p5().flex_wrap()
+                        .child(btn("ar-rp-cs", format!("[{}] Case sensitive", if *case_sensitive { "✓" } else { " " }), *case_sensitive, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::RemovePattern { case_sensitive, .. }, .. }) = s.steps.get_mut(sel_idx) { *case_sensitive = !*case_sensitive; }
+                        }), cx))
+                        .child(btn("ar-rp-al", format!("[{}] Remove all", if *all { "✓" } else { " " }), *all, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::RemovePattern { all, .. }, .. }) = s.steps.get_mut(sel_idx) { *all = !*all; }
+                        }), cx))
+                        .child(btn("ar-rp-tg", format!("Apply to: {}", target.label()), false, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::RemovePattern { target, .. }, .. }) = s.steps.get_mut(sel_idx) { *target = target.next(); }
+                        }), cx)),
+                )
+                .child(div().text_xs().text_color(p.text_tertiary).child("Supports wildcards: * (any text), ? (single char)"))
+                .into_any_element(),
+            RenameAction::Add { backwards, target, .. } => v_flex()
+                .gap_1p5()
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Insert text:")).child(div().flex_1().child(Input::new(&a)))))
+                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("At position:")).child(div().flex_1().child(Input::new(&b)))))
+                .child(
+                    h_flex().gap_1p5().flex_wrap()
+                        .child(btn("ar-ad-bk", format!("[{}] From end", if *backwards { "✓" } else { " " }), *backwards, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::Add { backwards, .. }, .. }) = s.steps.get_mut(sel_idx) { *backwards = !*backwards; }
+                        }), cx))
+                        .child(btn("ar-ad-tg", format!("Apply to: {}", target.label()), false, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::Add { target, .. }, .. }) = s.steps.get_mut(sel_idx) { *target = target.next(); }
+                        }), cx)),
+                )
+                .child(div().text_xs().text_color(p.text_tertiary).child("Notes: %name%, %ext%, %folder1%, <Temp>"))
+                .into_any_element(),
+            RenameAction::MovePart { backwards, .. } => v_flex()
+                .gap_1p5()
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("From pos:")).child(div().flex_1().child(Input::new(&a)))))
+                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Count:")).child(div().flex_1().child(Input::new(&b)))))
+                .when_some(state.input_c.clone(), |d, c| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("To pos:")).child(div().flex_1().child(Input::new(&c)))))
+                .child(btn("ar-mv-bk", format!("[{}] From end", if *backwards { "✓" } else { " " }), *backwards, Box::new(move |s| {
+                    if let Some(ActionStep { action: RenameAction::MovePart { backwards, .. }, .. }) = s.steps.get_mut(sel_idx) { *backwards = !*backwards; }
+                }), cx))
+                .into_any_element(),
+            RenameAction::FromList { keep_ext, lines } => v_flex()
+                .gap_1p5()
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Names list:")).child(div().flex_1().child(Input::new(&a)))))
+                .child(
+                    h_flex().gap_1p5().flex_wrap().items_center()
+                        .child(btn("ar-fl-ke", format!("[{}] Keep extension", if *keep_ext { "✓" } else { " " }), *keep_ext, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::FromList { keep_ext, .. }, .. }) = s.steps.get_mut(sel_idx) { *keep_ext = !*keep_ext; }
+                        }), cx))
+                        .child(div().text_xs().text_color(p.text_tertiary).child(format!("{} line(s)", lines.len()))),
+                )
+                .into_any_element(),
+            RenameAction::ListReplace { case_sensitive, target, pairs, repair_utf8 } => v_flex()
+                .gap_1p5()
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("old=new; ...:")).child(div().flex_1().child(Input::new(&a)))))
+                .when(!pairs.is_empty(), |d| {
+                    let mut tbl = v_flex().id("ar-lr-tbl").rounded(theme::RADIUS_SM).border_1().border_color(p.divider).bg(p.window_bg).max_h(px(92.)).overflow_hidden().overflow_y_scroll();
+                    tbl = tbl.child(
+                        h_flex().px_2().py_0p5().gap_2().border_b_1().border_color(p.divider).bg(p.pressed).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text_secondary)
+                            .child(div().flex_1().child("Search for:"))
+                            .child(div().flex_1().child("Replace by:")),
+                    );
+                    for (old, new) in pairs.iter().take(20) {
+                        tbl = tbl.child(
+                            h_flex().px_2().py_0p5().gap_2().border_b_1().border_color(p.divider).text_xs().text_color(p.text)
+                                .child(div().flex_1().overflow_hidden().text_ellipsis().whitespace_nowrap().child(if old == " " { "␣ (space)".to_string() } else { old.clone() }))
+                                .child(div().flex_1().overflow_hidden().text_ellipsis().whitespace_nowrap().child(new.clone())),
+                        );
+                    }
+                    d.child(tbl)
+                })
+                .child(
+                    h_flex().gap_1p5().flex_wrap().items_center()
+                        .child(btn("ar-lr-clr", "Clear Table".into(), false, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::ListReplace { pairs, .. }, .. }) = s.steps.get_mut(sel_idx) { pairs.clear(); }
+                            s.inputs_synced_step = None;
+                        }), cx))
+                        .child(btn("ar-lr-p1", "Preset: Spaces→_".into(), false, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::ListReplace { pairs, .. }, .. }) = s.steps.get_mut(sel_idx) {
+                                *pairs = vec![(" ".into(), "_".into()), ("__".into(), "_".into())];
+                            }
+                            s.inputs_synced_step = None;
+                        }), cx))
+                        .child(btn("ar-lr-p2", "Preset: Web Safe".into(), false, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::ListReplace { pairs, .. }, .. }) = s.steps.get_mut(sel_idx) {
+                                *pairs = vec![(" ".into(), "-".into()), ("&".into(), "and".into()), ("%20".into(), "-".into())];
+                            }
+                            s.inputs_synced_step = None;
+                        }), cx))
+                        .child(btn("ar-lr-cs", format!("[{}] Case sensitive", if *case_sensitive { "✓" } else { " " }), *case_sensitive, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::ListReplace { case_sensitive, .. }, .. }) = s.steps.get_mut(sel_idx) { *case_sensitive = !*case_sensitive; }
+                        }), cx))
+                        .child(btn("ar-lr-u8", format!("[{}] Repair UTF-8 (CafÃ©→Café)", if *repair_utf8 { "✓" } else { " " }), *repair_utf8, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::ListReplace { repair_utf8, .. }, .. }) = s.steps.get_mut(sel_idx) { *repair_utf8 = !*repair_utf8; }
+                        }), cx))
+                        .child(btn("ar-lr-tg", format!("Apply to: {}", target.label()), false, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::ListReplace { target, .. }, .. }) = s.steps.get_mut(sel_idx) { *target = target.next(); }
+                        }), cx)),
+                )
+                .child(div().text_xs().text_color(p.text_tertiary).child("Format: old1=new1; old2=new2"))
+                .into_any_element(),
+            RenameAction::Trim { collapse_spaces, target, .. } => v_flex()
+                .gap_1p5()
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Trim chars:")).child(div().flex_1().child(Input::new(&a)))))
+                .child(
+                    h_flex().gap_1p5().flex_wrap()
+                        .child(btn("ar-tr-cs", format!("[{}] Collapse spaces", if *collapse_spaces { "✓" } else { " " }), *collapse_spaces, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::Trim { collapse_spaces, .. }, .. }) = s.steps.get_mut(sel_idx) { *collapse_spaces = !*collapse_spaces; }
+                        }), cx))
+                        .child(btn("ar-tr-tg", format!("Apply to: {}", target.label()), false, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::Trim { target, .. }, .. }) = s.steps.get_mut(sel_idx) { *target = target.next(); }
+                        }), cx)),
+                )
+                .into_any_element(),
+            RenameAction::Swap { last, .. } => v_flex()
+                .gap_1p5()
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Separator:")).child(div().flex_1().child(Input::new(&a)))))
+                .child(btn("ar-sw-ls", format!("[{}] Use last occurrence", if *last { "✓" } else { " " }), *last, Box::new(move |s| {
+                    if let Some(ActionStep { action: RenameAction::Swap { last, .. }, .. }) = s.steps.get_mut(sel_idx) { *last = !*last; }
+                }), cx))
+                .into_any_element(),
+            RenameAction::ChangeExt { .. } => v_flex()
+                .gap_1p5()
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("New ext:")).child(div().flex_1().child(Input::new(&a)))))
+                .child(div().text_xs().text_color(p.text_tertiary).child("Leave empty to strip extension (no leading dot needed)."))
+                .into_any_element(),
+            RenameAction::Random { digits_only, keep_ext, method, use_digits, use_lower, use_upper, exclude_lookalikes, .. } => v_flex()
+                .gap_1p5()
+                .child(
+                    h_flex().gap_1p5().flex_wrap().items_center()
+                        .child(btn("ar-rn-mth", format!("Method: {}", method.label()), false, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::Random { method, .. }, .. }) = s.steps.get_mut(sel_idx) { *method = method.next(); }
+                        }), cx))
+                        .child(btn("ar-rn-ke", format!("[{}] Keep extension", if *keep_ext { "✓" } else { " " }), *keep_ext, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::Random { keep_ext, .. }, .. }) = s.steps.get_mut(sel_idx) { *keep_ext = !*keep_ext; }
+                        }), cx)),
+                )
+                .when(*method == RandomMethod::CharSet, |d| {
+                    d.when_some(state.input_a.clone(), |d2, a| d2.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Length:")).child(div().w(px(100.)).child(Input::new(&a)))))
+                        .child(
+                            h_flex().gap_1p5().flex_wrap()
+                                .child(btn("ar-rn-dg", format!("[{}] Digits only", if *digits_only { "✓" } else { " " }), *digits_only, Box::new(move |s| {
+                                    if let Some(ActionStep { action: RenameAction::Random { digits_only, .. }, .. }) = s.steps.get_mut(sel_idx) { *digits_only = !*digits_only; }
+                                }), cx))
+                                .child(btn("ar-rn-ud", format!("[{}] 0-9", if *use_digits { "✓" } else { " " }), *use_digits, Box::new(move |s| {
+                                    if let Some(ActionStep { action: RenameAction::Random { use_digits, .. }, .. }) = s.steps.get_mut(sel_idx) { *use_digits = !*use_digits; }
+                                }), cx))
+                                .child(btn("ar-rn-ul", format!("[{}] a-z", if *use_lower { "✓" } else { " " }), *use_lower, Box::new(move |s| {
+                                    if let Some(ActionStep { action: RenameAction::Random { use_lower, .. }, .. }) = s.steps.get_mut(sel_idx) { *use_lower = !*use_lower; }
+                                }), cx))
+                                .child(btn("ar-rn-uu", format!("[{}] A-Z", if *use_upper { "✓" } else { " " }), *use_upper, Box::new(move |s| {
+                                    if let Some(ActionStep { action: RenameAction::Random { use_upper, .. }, .. }) = s.steps.get_mut(sel_idx) { *use_upper = !*use_upper; }
+                                }), cx))
+                                .child(btn("ar-rn-la", format!("[{}] No look-alikes", if *exclude_lookalikes { "✓" } else { " " }), *exclude_lookalikes, Box::new(move |s| {
+                                    if let Some(ActionStep { action: RenameAction::Random { exclude_lookalikes, .. }, .. }) = s.steps.get_mut(sel_idx) { *exclude_lookalikes = !*exclude_lookalikes; }
+                                }), cx)),
+                        )
+                })
+                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Text before:")).child(div().flex_1().child(Input::new(&b)))))
+                .when_some(state.input_c.clone(), |d, c| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Text after:")).child(div().flex_1().child(Input::new(&c)))))
+                .into_any_element(),
+            RenameAction::CaptureTemp { backwards, .. } => v_flex()
+                .gap_1p5()
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Start pos:")).child(div().flex_1().child(Input::new(&a)))))
+                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Length:")).child(div().flex_1().child(Input::new(&b)))))
+                .child(btn("ar-ct-bk", format!("[{}] From end", if *backwards { "✓" } else { " " }), *backwards, Box::new(move |s| {
+                    if let Some(ActionStep { action: RenameAction::CaptureTemp { backwards, .. }, .. }) = s.steps.get_mut(sel_idx) { *backwards = !*backwards; }
+                }), cx))
+                .child(div().text_xs().text_color(p.text_tertiary).child("Stores slice in <Temp> for use in later steps."))
+                .into_any_element(),
+            RenameAction::DateTime { use_created, replace_whole, .. } => v_flex()
+                .gap_1p5()
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Mask:")).child(div().flex_1().child(Input::new(&a)))))
+                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Offset (s):")).child(div().w(px(120.)).child(Input::new(&b)))))
+                .child(
+                    h_flex().gap_1p5().flex_wrap()
+                        .child(btn("ar-dt-src", if *use_created { "Date: Creation".into() } else { "Date: Modified".into() }, *use_created, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::DateTime { use_created, .. }, .. }) = s.steps.get_mut(sel_idx) { *use_created = !*use_created; }
+                        }), cx))
+                        .child(btn("ar-dt-rw", format!("[{}] Replace whole name", if *replace_whole { "✓" } else { " " }), *replace_whole, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::DateTime { replace_whole, .. }, .. }) = s.steps.get_mut(sel_idx) { *replace_whole = !*replace_whole; }
+                        }), cx)),
+                )
+                .child(
+                    h_flex().gap_1().flex_wrap().items_center()
+                        .child(div().text_xs().text_color(p.text_secondary).child("Presets:"))
+                        .child(btn("ar-dt-p1", "yyyy-mm-dd".into(), false, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::DateTime { mask, .. }, .. }) = s.steps.get_mut(sel_idx) { *mask = "yyyy-mm-dd".into(); }
+                            s.inputs_synced_step = None;
+                        }), cx))
+                        .child(btn("ar-dt-p2", "yyyy-mm-dd_HH-nn-ss".into(), false, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::DateTime { mask, .. }, .. }) = s.steps.get_mut(sel_idx) { *mask = "yyyy-mm-dd_HH-nn-ss".into(); }
+                            s.inputs_synced_step = None;
+                        }), cx))
+                        .child(btn("ar-dt-p3", "yyyymmdd_f".into(), false, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::DateTime { mask, replace_whole, .. }, .. }) = s.steps.get_mut(sel_idx) { *mask = "yyyymmdd_f".into(); *replace_whole = true; }
+                            s.inputs_synced_step = None;
+                        }), cx)),
+                )
+                .child(div().text_xs().text_color(p.text_tertiary).child("Tokens: yyyy, yy, mm, m, dd, d, HH, nn, ss, f (stem), e (.ext), 'literal'"))
+                .into_any_element(),
+            RenameAction::Mp3Tag { pad_track, keep_ext, .. } => v_flex()
+                .gap_1p5()
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Mask:")).child(div().flex_1().child(Input::new(&a)))))
+                .child(
+                    h_flex().gap_1p5().flex_wrap()
+                        .child(btn("ar-mp-pt", format!("[{}] Two-digit track#", if *pad_track { "✓" } else { " " }), *pad_track, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::Mp3Tag { pad_track, .. }, .. }) = s.steps.get_mut(sel_idx) { *pad_track = !*pad_track; }
+                        }), cx))
+                        .child(btn("ar-mp-ke", format!("[{}] Keep extension", if *keep_ext { "✓" } else { " " }), *keep_ext, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::Mp3Tag { keep_ext, .. }, .. }) = s.steps.get_mut(sel_idx) { *keep_ext = !*keep_ext; }
+                        }), cx)),
+                )
+                .child(div().text_xs().text_color(p.text_tertiary).child("Tokens: %author%, %title%, %album%, %year%, %track%, %name%, %ext%"))
+                .into_any_element(),
+            RenameAction::ExifInfo { keep_ext, .. } => v_flex()
+                .gap_1p5()
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Mask:")).child(div().flex_1().child(Input::new(&a)))))
+                .when_some(state.input_b.clone(), |d, b| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Offset (s):")).child(div().w(px(120.)).child(Input::new(&b)))))
+                .child(
+                    h_flex().gap_1().flex_wrap().items_center()
+                        .child(btn("ar-ex-ke", format!("[{}] Keep extension", if *keep_ext { "✓" } else { " " }), *keep_ext, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::ExifInfo { keep_ext, .. }, .. }) = s.steps.get_mut(sel_idx) { *keep_ext = !*keep_ext; }
+                        }), cx))
+                        .child(div().text_xs().text_color(p.text_secondary).child("Presets:"))
+                        .child(btn("ar-ex-p1", "%datetime%".into(), false, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::ExifInfo { mask, .. }, .. }) = s.steps.get_mut(sel_idx) { *mask = "%datetime%".into(); }
+                            s.inputs_synced_step = None;
+                        }), cx))
+                        .child(btn("ar-ex-p2", "%datetime%_%name%".into(), false, Box::new(move |s| {
+                            if let Some(ActionStep { action: RenameAction::ExifInfo { mask, .. }, .. }) = s.steps.get_mut(sel_idx) { *mask = "%datetime%_%name%".into(); }
+                            s.inputs_synced_step = None;
+                        }), cx)),
+                )
+                .child(div().text_xs().text_color(p.text_tertiary).child("Tokens: %datetime%, %datetimeoriginal%, %model%, %name%, %ext%"))
+                .into_any_element(),
+            RenameAction::EpubInfo { keep_ext, .. } => v_flex()
+                .gap_1p5()
+                .when_some(state.input_a.clone(), |d, a| d.child(h_flex().gap_2().items_center().child(div().w(px(90.)).text_xs().text_color(p.text_secondary).child("Mask:")).child(div().flex_1().child(Input::new(&a)))))
+                .child(btn("ar-ep-ke", format!("[{}] Keep extension", if *keep_ext { "✓" } else { " " }), *keep_ext, Box::new(move |s| {
+                    if let Some(ActionStep { action: RenameAction::EpubInfo { keep_ext, .. }, .. }) = s.steps.get_mut(sel_idx) { *keep_ext = !*keep_ext; }
+                }), cx))
+                .child(div().text_xs().text_color(p.text_tertiary).child("Tokens: %author%, %title%, %year%, %name%, %ext%"))
+                .into_any_element(),
         };
 
         h_flex()
@@ -870,8 +1414,12 @@ pub fn render_adv_rename<V: 'static>(
             )
             .child(
                 v_flex()
+                    .id("ar-right-scroll")
                     .flex_1()
                     .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .overflow_y_scroll()
                     .gap_1p5()
                     .p_2()
                     .rounded(theme::RADIUS_SM)
@@ -930,7 +1478,7 @@ pub fn render_adv_rename<V: 'static>(
         .overflow_hidden()
         .child(top_bar)
         .child(h_flex().flex_1().min_h_0().w_full().border_b_1().border_color(p.divider).child(top_left).child(top_right))
-        .child(h_flex().h(px(210.)).flex_shrink_0().w_full().child(bot_left).child(bot_right))
+        .child(h_flex().h(px(state.bottom_h)).flex_shrink_0().w_full().overflow_hidden().child(bot_left).child(bot_right))
         .when_some(meta_bar, |d, mb| d.child(mb))
         .child(status_bar)
         .into_any_element()

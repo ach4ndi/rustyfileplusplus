@@ -33,6 +33,8 @@ pub enum TrayEvent {
     NewWindow,
     /// "Settings" in its menu.
     Settings,
+    /// "Clipboard Catcher" in its menu (only shown when enabled).
+    ClipboardCatcher,
     Quit,
 }
 
@@ -44,6 +46,8 @@ pub struct Labels {
     pub new_window: String,
     /// Empty: no such item.
     pub settings: String,
+    /// Empty: hidden (Clipboard Catcher disabled).
+    pub clipboard_catcher: String,
     pub quit: String,
 }
 
@@ -317,6 +321,10 @@ fn menu(hwnd: HWND) {
         if !l.settings.is_empty() {
             let _ = AppendMenuW(m, MF_STRING, 4, PCWSTR(d.as_ptr()));
         }
+        if !l.clipboard_catcher.is_empty() {
+            let e = ws(&l.clipboard_catcher);
+            let _ = AppendMenuW(m, MF_STRING, 5, PCWSTR(e.as_ptr()));
+        }
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(m, MF_STRING, 3, PCWSTR(c.as_ptr()));
         let mut pt = POINT::default();
@@ -337,6 +345,7 @@ fn menu(hwnd: HWND) {
             2 => fire(TrayEvent::NewWindow),
             3 => fire(TrayEvent::Quit),
             4 => fire(TrayEvent::Settings),
+            5 => fire(TrayEvent::ClipboardCatcher),
             _ => {}
         }
     }

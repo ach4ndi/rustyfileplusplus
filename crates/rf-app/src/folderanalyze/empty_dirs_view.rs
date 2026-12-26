@@ -450,6 +450,42 @@ pub fn render_empty_dirs<V: 'static>(
                         .child(format!("Delete Permanently ({sel_count})")),
                 )
                 .child(div().flex_1().min_w_0().text_xs().text_color(p.text_secondary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(state.status.clone()))
+                .child({
+                    let root_csv = state
+                        .settings
+                        .scan_folders
+                        .first()
+                        .map(PathBuf::from)
+                        .or_else(|| state.result.as_ref().and_then(|r| r.empty_dirs.first()).and_then(|d| std::path::Path::new(&d.path).parent().map(|p| p.to_path_buf())));
+                    let csv_rows: Vec<String> = state
+                        .result
+                        .as_ref()
+                        .map(|r| r.empty_dirs.iter().map(|f| format!("\"{}\"", f.path.replace('"', "\"\""))).collect())
+                        .unwrap_or_default();
+                    div()
+                        .id("ed-exp-csv")
+                        .px_2()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(p.divider)
+                        .bg(p.pressed)
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.hover))
+                        .on_click(cx.listener(move |_, _, _, _| {
+                            let mut out = String::from("EmptyFolderPath\n");
+                            for r in &csv_rows {
+                                out.push_str(r);
+                                out.push('\n');
+                            }
+                            if let Some(dir) = &root_csv {
+                                let _ = std::fs::write(dir.join("empty_folders.csv"), out);
+                            }
+                        }))
+                        .child("Export CSV")
+                })
                 .child(
                     div()
                         .id("ed-vm-list")

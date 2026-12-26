@@ -27,7 +27,7 @@ impl Default for DocSearchConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            max_file_size_mb: 25,
+            max_file_size_mb: 0,
             max_snippet_chars: 180,
             index_pdf: true,
             index_office: true,

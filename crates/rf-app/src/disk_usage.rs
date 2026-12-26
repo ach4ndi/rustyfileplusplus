@@ -66,7 +66,7 @@ pub enum DiskEvent {
 
 impl EventEmitter<DiskEvent> for DiskUsageView {}
 
-/// The page's tabs: Details, Bar Graph, Pie Graph, Folder Map, Report, Save Space, and Duplicates.
+/// The page's tabs: Details, Bar Graph, Pie Graph, Folder Map, Report, Save Space, Excluded, and Duplicates.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Usage,
@@ -75,6 +75,7 @@ pub enum Tab {
     FolderMap,
     Report,
     SaveSpace,
+    Excluded,
     Duplicates,
 }
 
@@ -140,7 +141,9 @@ pub struct DiskUsageView {
     tree_scroll: ScrollHandle,
     bars_scroll: ScrollHandle,
     save_scroll: ScrollHandle,
+    excl_scroll: ScrollHandle,
     legend_scroll: ScrollHandle,
+    excluded: Vec<PathBuf>,
     dupes: Option<Entity<crate::disk_dupes::DupesView>>,
     _dupes_sub: Option<Subscription>,
     cur: u32,
@@ -149,8 +152,13 @@ pub struct DiskUsageView {
     report_kind: ReportKind,
     report_sort_col: ReportSortCol,
     report_sort_desc: bool,
-    report_cache: Option<((u32, ReportKind, Metric), BuiltReport)>,
+    report_row_limit: usize,
+    report_filter: String,
+    report_filter_input: Option<Entity<gpui_kit::component::input::InputState>>,
+    _rep_flt_sub: Option<Subscription>,
+    report_cache: Option<((u32, ReportKind, Metric, usize, usize), BuiltReport)>,
     report_export_status: Option<String>,
+    snapshot_diff: Option<(String, Vec<crate::folderanalyze::reporter::ReportRow>)>,
     classifier: Arc<Classifier>,
     /// Children of `cur`, biggest first.
     kids: Vec<u32>,
@@ -208,7 +216,9 @@ impl DiskUsageView {
             tree_scroll: ScrollHandle::new(),
             bars_scroll: ScrollHandle::new(),
             save_scroll: ScrollHandle::new(),
+            excl_scroll: ScrollHandle::new(),
             legend_scroll: ScrollHandle::new(),
+            excluded: Self::load_excluded(),
             dupes: None,
             _dupes_sub: None,
             cur: 0,
@@ -217,8 +227,13 @@ impl DiskUsageView {
             report_kind: ReportKind::LargestFiles,
             report_sort_col: ReportSortCol::Size,
             report_sort_desc: true,
+            report_row_limit: 100,
+            report_filter: String::new(),
+            report_filter_input: None,
+            _rep_flt_sub: None,
             report_cache: None,
             report_export_status: None,
+            snapshot_diff: None,
             classifier,
             kids: Vec::new(),
             selected: None,
@@ -314,9 +329,179 @@ impl DiskUsageView {
         cx.notify();
     }
 
+    fn save_snapshot(&mut self) {
+        let Some(t) = self.tree.as_ref() else { return };
+        let Some(dir) = crate::settings::app_dir() else { return };
+        let snap_dir = dir.join("snapshots");
+        let _ = std::fs::create_dir_all(&snap_dir);
+        let root_path = t.path(self.cur);
+        let items: Vec<(String, u64, u64)> = t
+            .sorted_children(self.cur, self.metric)
+            .into_iter()
+            .filter(|&id| !self.is_excluded(&t.path(id)))
+            .map(|id| (t.name(id).to_string(), t.weight(id, self.metric), t.files(id) as u64))
+            .collect();
+        let ts = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+        let out_path = snap_dir.join(format!("snapshot_{ts}.json"));
+        let payload = serde_json::json!({
+            "root": root_path.display().to_string(),
+            "created_at": ts,
+            "items": items,
+        });
+        if let Ok(j) = serde_json::to_string_pretty(&payload) {
+            if std::fs::write(&out_path, j).is_ok() {
+                self.report_export_status = Some(format!("Snapshot saved: {}", out_path.display()));
+                return;
+            }
+        }
+        self.report_export_status = Some("Failed to save snapshot.".into());
+    }
+
+    fn compare_snapshot_path(&mut self, path: &std::path::Path) {
+        let Some(t) = self.tree.as_ref() else { return };
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            self.report_export_status = Some("Could not read snapshot file.".into());
+            return;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            self.report_export_status = Some("Invalid snapshot JSON.".into());
+            return;
+        };
+        let mut old_map: std::collections::HashMap<String, (u64, u64)> = std::collections::HashMap::new();
+        if let Some(arr) = val.get("items").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let (Some(n), Some(sz), Some(fl)) = (
+                    item.get(0).and_then(|x| x.as_str()),
+                    item.get(1).and_then(|x| x.as_u64()),
+                    item.get(2).and_then(|x| x.as_u64()),
+                ) {
+                    old_map.insert(n.to_string(), (sz, fl));
+                }
+            }
+        }
+        let mut cur_map: std::collections::HashMap<String, (u64, u64)> = std::collections::HashMap::new();
+        for id in t.sorted_children(self.cur, self.metric) {
+            if !self.is_excluded(&t.path(id)) {
+                cur_map.insert(t.name(id).to_string(), (t.weight(id, self.metric), t.files(id) as u64));
+            }
+        }
+        let mut diff_rows = Vec::new();
+        for (name, (new_sz, new_fl)) in &cur_map {
+            let (old_sz, old_fl) = old_map.get(name).copied().unwrap_or((0, 0));
+            let delta_sz = *new_sz as i128 - old_sz as i128;
+            let delta_fl = *new_fl as i128 - old_fl as i128;
+            if delta_sz != 0 || delta_fl != 0 {
+                let sign = if delta_sz >= 0 { "+" } else { "-" };
+                let fsign = if delta_fl >= 0 { "+" } else { "-" };
+                let badge = if old_sz == 0 { "New" } else if delta_sz > 0 { "Grew" } else { "Shrank" };
+                diff_rows.push(crate::folderanalyze::reporter::ReportRow {
+                    name: name.clone(),
+                    safety: badge,
+                    safety_color: Some(if delta_sz > 0 { rgb(0xe4ae30) } else { rgb(0x3eb258) }),
+                    size: delta_sz.unsigned_abs() as u64,
+                    allocated: *new_sz,
+                    detail: format!("{sign}{} · {fsign}{} files (was {})", format::size(delta_sz.unsigned_abs() as u64), delta_fl.unsigned_abs(), format::size(old_sz)),
+                });
+            }
+        }
+        for (name, (old_sz, _)) in &old_map {
+            if !cur_map.contains_key(name) {
+                diff_rows.push(crate::folderanalyze::reporter::ReportRow {
+                    name: name.clone(),
+                    safety: "Removed",
+                    safety_color: Some(rgb(0xd64e48)),
+                    size: *old_sz,
+                    allocated: 0,
+                    detail: format!("-{} (removed since snapshot)", format::size(*old_sz)),
+                });
+            }
+        }
+        diff_rows.sort_by(|a, b| b.size.cmp(&a.size));
+        let fname = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.snapshot_diff = Some((fname, diff_rows));
+        self.report_export_status = Some("Snapshot comparison ready.".into());
+    }
+
+    fn load_excluded() -> Vec<PathBuf> {
+        crate::settings::app_dir()
+            .and_then(|d| std::fs::read_to_string(d.join("disk_usage_excluded.json")).ok())
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_excluded(&self) {
+        if let Some(dir) = crate::settings::app_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            if let Ok(j) = serde_json::to_string_pretty(&self.excluded) {
+                let _ = std::fs::write(dir.join("disk_usage_excluded.json"), j);
+            }
+        }
+    }
+
+    fn is_excluded(&self, path: &std::path::Path) -> bool {
+        if self.excluded.is_empty() {
+            return false;
+        }
+        let low = path.to_string_lossy().to_lowercase();
+        self.excluded.iter().any(|e| {
+            let ex = e.to_string_lossy().to_lowercase();
+            low == ex || (low.starts_with(&ex) && low.as_bytes().get(ex.len()).is_some_and(|b| *b == b'\\' || *b == b'/'))
+        })
+    }
+
+    fn exclude_item(&mut self, id: u32, cx: &mut Context<Self>) {
+        let Some(path) = self.tree.as_ref().map(|t| t.path(id)) else { return };
+        if !self.is_excluded(&path) {
+            self.excluded.push(path);
+            self.save_excluded();
+        }
+        if self.selected == Some(id) {
+            self.selected = None;
+        }
+        self.refresh_kids();
+        cx.notify();
+    }
+
+    fn remove_excluded(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.excluded.len() {
+            self.excluded.remove(idx);
+            self.save_excluded();
+            self.refresh_kids();
+            cx.notify();
+        }
+    }
+
+    fn clear_excluded(&mut self, cx: &mut Context<Self>) {
+        if !self.excluded.is_empty() {
+            self.excluded.clear();
+            self.save_excluded();
+            self.refresh_kids();
+            cx.notify();
+        }
+    }
+
     fn refresh_kids(&mut self) {
         self.cells = None;
-        self.kids = self.tree.as_ref().map(|t| t.sorted_children(self.cur, self.metric)).unwrap_or_default();
+        let excl = self.excluded.clone();
+        self.kids = self
+            .tree
+            .as_ref()
+            .map(|t| {
+                t.sorted_children(self.cur, self.metric)
+                    .into_iter()
+                    .filter(|&id| {
+                        if excl.is_empty() {
+                            return true;
+                        }
+                        let low = t.path(id).to_string_lossy().to_lowercase();
+                        !excl.iter().any(|e| {
+                            let ex = e.to_string_lossy().to_lowercase();
+                            low == ex || (low.starts_with(&ex) && low.as_bytes().get(ex.len()).is_some_and(|b| *b == b'\\' || *b == b'/'))
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
     }
 
     fn go(&mut self, id: u32, cx: &mut Context<Self>) {
@@ -463,6 +648,14 @@ impl DiskUsageView {
                 let _ = me.update(cx, |v, cx| v.show_in_folder(id, cx));
             }
         }));
+        if id != self.cur {
+            items.push(Item::action("Exclude", MenuIcon::Lucide(L::FolderMinus), {
+                let me = me.clone();
+                move |_, cx| {
+                    let _ = me.update(cx, |v, cx| v.exclude_item(id, cx));
+                }
+            }));
+        }
         items.push(Item::Separator);
         let delete = Item::action(t!("Sil"), MenuIcon::Lucide(L::Trash), move |_, cx| {
             let _ = me.update(cx, |_, cx| cx.emit(DiskEvent::Delete(path.clone())));
@@ -634,12 +827,31 @@ impl Render for DiskUsageView {
             .child(tab_seg("t-pie", "Pie Graph", Tab::PieGraph))
             .child(tab_seg("t-map", "Folder Map", Tab::FolderMap))
             .child(tab_seg("t-report", "Report", Tab::Report))
-            .child(tab_seg("t-save", "Save Space", Tab::SaveSpace));
-        let summary = format!(
-            "{} · {}",
-            format::size(t.weight(cur, metric)),
-            format!("{} {}", count(t.files(cur) as u64), t!("dosya"))
-        );
+            .child(tab_seg("t-save", "Save Space", Tab::SaveSpace))
+            .child(tab_seg("t-excl", if self.excluded.is_empty() { "Excluded" } else { "Excluded •" }, Tab::Excluded));
+        let hidden_bytes: u64 = if self.excluded.is_empty() {
+            0
+        } else {
+            t.sorted_children(cur, metric)
+                .into_iter()
+                .filter(|&id| self.is_excluded(&t.path(id)))
+                .map(|id| t.weight(id, metric))
+                .sum()
+        };
+        let summary = if hidden_bytes > 0 {
+            format!(
+                "{} · {} (Hidden: {})",
+                format::size(t.weight(cur, metric)),
+                format!("{} {}", count(t.files(cur) as u64), t!("dosya")),
+                format::size(hidden_bytes),
+            )
+        } else {
+            format!(
+                "{} · {}",
+                format::size(t.weight(cur, metric)),
+                format!("{} {}", count(t.files(cur) as u64), t!("dosya"))
+            )
+        };
         let top_row = h_flex()
             .flex_shrink_0()
             .overflow_hidden()
@@ -739,7 +951,7 @@ impl Render for DiskUsageView {
                                             let _ = this.update(cx, |v, cx| {
                                                 if let Some(tree) = v.tree.clone() {
                                                     let rpath = tree.path(v.cur);
-                                                    let mut rep = crate::folderanalyze::reporter::build_report(&tree, v.cur, v.metric, v.report_kind, &v.classifier);
+                                                    let mut rep = crate::folderanalyze::reporter::build_report(&tree, v.cur, v.metric, v.report_kind, &v.classifier, &v.excluded, Some(v.report_row_limit));
                                                     crate::folderanalyze::reporter::sort_report(&mut rep, v.report_sort_col, v.report_sort_desc);
                                                     match crate::folderanalyze::report_exporter::export_report_to_dir(&rep, v.report_kind, &rpath, fmt, &dir) {
                                                         Ok(out_path) => v.report_export_status = Some(format!("Saved to: {}", out_path.display())),
@@ -754,7 +966,7 @@ impl Render for DiskUsageView {
                                 .detach();
                             } else if let Some(tree) = v.tree.clone() {
                                 let rpath = tree.path(v.cur);
-                                let mut rep = crate::folderanalyze::reporter::build_report(&tree, v.cur, v.metric, v.report_kind, &v.classifier);
+                                let mut rep = crate::folderanalyze::reporter::build_report(&tree, v.cur, v.metric, v.report_kind, &v.classifier, &v.excluded, Some(v.report_row_limit));
                                 crate::folderanalyze::reporter::sort_report(&mut rep, v.report_sort_col, v.report_sort_desc);
                                 match crate::folderanalyze::report_exporter::export_report(&rep, v.report_kind, &rpath, fmt) {
                                     Ok(out_path) => v.report_export_status = Some(format!("Saved to: {}", out_path.display())),
@@ -1358,29 +1570,93 @@ impl Render for DiskUsageView {
 
         // ---- File Reporter tab (modular folderanalyze::reporter with TOTALS row & proportional bar)
         if tab == Tab::Report {
-            let key = (cur, self.report_kind, metric);
+            if self.report_filter_input.is_none() {
+                use gpui_kit::component::input::{InputEvent, InputState};
+                let inp = cx.new(|cx| InputState::new(window, cx).placeholder("Filter report rows (name or path)…"));
+                let sub = cx.subscribe_in(&inp, window, |v: &mut Self, i, ev: &InputEvent, _, cx| {
+                    if matches!(ev, InputEvent::Change) {
+                        v.report_filter = i.read(cx).value().to_string();
+                        cx.notify();
+                    }
+                });
+                self.report_filter_input = Some(inp);
+                self._rep_flt_sub = Some(sub);
+            }
+            let key = (cur, self.report_kind, metric, self.report_row_limit, self.excluded.len());
             if self.report_cache.as_ref().is_none_or(|(k, _)| *k != key) {
-                let mut built = crate::folderanalyze::reporter::build_report(t, cur, metric, self.report_kind, &self.classifier);
+                let mut built = crate::folderanalyze::reporter::build_report(
+                    t,
+                    cur,
+                    metric,
+                    self.report_kind,
+                    &self.classifier,
+                    &self.excluded,
+                    Some(self.report_row_limit),
+                );
                 crate::folderanalyze::reporter::sort_report(&mut built, self.report_sort_col, self.report_sort_desc);
                 self.report_cache = Some((key, built));
                 self.report_export_status = None;
             }
-            let report_ref = &self.report_cache.as_ref().expect("report cached").1;
+            let snap_override = self.snapshot_diff.as_ref().map(|(_, rows)| crate::folderanalyze::reporter::BuiltReport {
+                total_size: rows.iter().map(|r| r.size).sum(),
+                total_allocated: rows.iter().map(|r| r.allocated).sum(),
+                rows: rows.clone(),
+                capped: false,
+            });
+            let report_ref = snap_override.as_ref().unwrap_or_else(|| &self.report_cache.as_ref().expect("report cached").1);
             let root_path = t.path(cur);
             let export_status = self.report_export_status.as_deref();
             let rk = self.report_kind;
             let sort_col = self.report_sort_col;
             let sort_desc = self.report_sort_desc;
+            let row_lim = self.report_row_limit;
+            let flt_txt = self.report_filter.clone();
+            let snap_banner = self.snapshot_diff.as_ref().map(|(name, rows)| format!("Snapshot Diff vs {name}: {} changed folder(s)", rows.len()));
+            let flt_bar = self.report_filter_input.as_ref().map(|inp| {
+                h_flex()
+                    .flex_shrink_0()
+                    .px_3()
+                    .py_1()
+                    .gap_2()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(p.divider)
+                    .child(div().w(px(280.)).child(gpui_kit::component::input::Input::new(inp)))
+                    .when_some(snap_banner, |d, msg| {
+                        d.child(div().text_xs().text_color(p.accent).child(msg))
+                            .child(
+                                div()
+                                    .id("du-snap-clr")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(theme::RADIUS_SM)
+                                    .border_1()
+                                    .border_color(p.divider)
+                                    .bg(p.pressed)
+                                    .text_xs()
+                                    .text_color(p.text)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        v.snapshot_diff = None;
+                                        cx.notify();
+                                    }))
+                                    .child("Close Diff"),
+                            )
+                    })
+            });
             let view = crate::folderanalyze::reporter::render_reporter(
                 report_ref,
                 rk,
                 sort_col,
                 sort_desc,
+                row_lim,
+                &flt_txt,
                 &root_path,
                 export_status,
                 &p,
                 cx,
                 |v: &mut Self, new_kind, cx| {
+                    v.snapshot_diff = None;
                     v.report_kind = new_kind;
                     v.report_cache = None;
                     v.report_export_status = None;
@@ -1433,6 +1709,76 @@ impl Render for DiskUsageView {
                         cx.notify();
                     }
                 },
+                |_v: &mut Self, cx| {
+                    let rx = cx.prompt_for_paths(PathPromptOptions {
+                        files: false,
+                        directories: true,
+                        multiple: false,
+                        prompt: Some("Choose folder for All-Reports Bundle".into()),
+                    });
+                    cx.spawn(async move |this, cx| {
+                        if let Ok(Ok(Some(paths))) = rx.await {
+                            if let Some(dir) = paths.into_iter().next() {
+                                let _ = this.update(cx, |v, cx| {
+                                    if let Some(tr) = v.tree.as_ref() {
+                                        let rpath = tr.path(v.cur);
+                                        match crate::folderanalyze::report_exporter::export_all_reports_to_dir(
+                                            tr,
+                                            v.cur,
+                                            v.metric,
+                                            &v.classifier,
+                                            &v.excluded,
+                                            &rpath,
+                                            &dir,
+                                        ) {
+                                            Ok(p) => v.report_export_status = Some(format!("Bundle saved: {}", p.display())),
+                                            Err(e) => v.report_export_status = Some(format!("Bundle failed: {e}")),
+                                        }
+                                        cx.notify();
+                                    }
+                                });
+                            }
+                        }
+                    })
+                    .detach();
+                },
+                |v: &mut Self, lim, cx| {
+                    v.report_row_limit = lim;
+                    v.report_cache = None;
+                    cx.notify();
+                },
+                |v: &mut Self, cx| {
+                    v.save_snapshot();
+                    cx.notify();
+                },
+                |_v: &mut Self, cx| {
+                    let rx = cx.prompt_for_paths(PathPromptOptions {
+                        files: true,
+                        directories: false,
+                        multiple: false,
+                        prompt: Some("Pick a saved Disk Usage snapshot (.json)".into()),
+                    });
+                    cx.spawn(async move |this, cx| {
+                        if let Ok(Ok(Some(paths))) = rx.await {
+                            if let Some(p) = paths.into_iter().next() {
+                                let _ = this.update(cx, |v, cx| {
+                                    v.compare_snapshot_path(&p);
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    })
+                    .detach();
+                },
+                |v: &mut Self, excl_p, cx| {
+                    if !v.is_excluded(&excl_p) {
+                        v.excluded.push(excl_p);
+                        v.save_excluded();
+                        v.refresh_kids();
+                        v.report_cache = None;
+                        cx.notify();
+                    }
+                },
                 |v: &mut Self, cx| {
                     let rpath = v.tree.as_ref().map(|t| t.path(v.cur)).unwrap_or_else(|| v.root.clone());
                     cx.emit(DiskEvent::OpenTool(rf_core::ToolKind::Duplicates, rpath));
@@ -1443,7 +1789,7 @@ impl Render for DiskUsageView {
                     cx.emit(DiskEvent::OpenTool(rf_core::ToolKind::PermissionsReporter, rpath));
                 },
             );
-            return v_flex().size_full().overflow_hidden().child(header).child(view).into_any_element();
+            return v_flex().size_full().overflow_hidden().child(header).when_some(flt_bar, |d, fb| d.child(fb)).child(view).into_any_element();
         }
         // ---- Bar Graph tab (FolderSizes-style horizontal bar chart)
         if tab == Tab::BarGraph {
@@ -1587,6 +1933,110 @@ impl Render for DiskUsageView {
                 .into_any_element();
         }
 
+        // ---- Excluded tab
+        if tab == Tab::Excluded {
+            let excl_count = self.excluded.len();
+            let mut body = v_flex().id("du-excl").size_full().overflow_y_scroll().track_scroll(&self.excl_scroll).p_3().gap_1p5();
+            body = body.child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .mb_1()
+                    .child(div().flex_1().text_xs().text_color(p.text_secondary).child(format!("{excl_count} excluded item(s) — hidden from Disk Usage views")))
+                    .when(excl_count > 0, |d| {
+                        d.child(
+                            div()
+                                .id("du-excl-clear")
+                                .px_2p5()
+                                .py_1()
+                                .rounded(theme::RADIUS_SM)
+                                .border_1()
+                                .border_color(p.divider)
+                                .bg(p.pressed)
+                                .text_xs()
+                                .text_color(p.text)
+                                .cursor_pointer()
+                                .hover(|s| s.bg(p.hover))
+                                .on_click(cx.listener(|v, _, _, cx| v.clear_excluded(cx)))
+                                .child("Clear All"),
+                        )
+                    }),
+            );
+            if self.excluded.is_empty() {
+                body = body.child(
+                    v_flex()
+                        .py_8()
+                        .items_center()
+                        .justify_center()
+                        .gap_1()
+                        .child(div().text_sm().text_color(p.text_secondary).child("No excluded items"))
+                        .child(div().text_xs().text_color(p.text_tertiary).child("Select a file or folder and click Exclude (or right-click → Exclude) to hide it here.")),
+                );
+            } else {
+                for (i, ep) in self.excluded.iter().enumerate() {
+                    let full_str = ep.display().to_string();
+                    let name = ep.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| full_str.clone());
+                    let copy_s = full_str.clone();
+                    let show_p = ep.clone();
+                    let act_btn = |id: (&'static str, usize), label: &'static str| {
+                        div()
+                            .id(id)
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.pressed)
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.hover))
+                            .child(label)
+                    };
+                    body = body.child(
+                        h_flex()
+                            .id(("du-ex-row", i))
+                            .px_2p5()
+                            .py_1p5()
+                            .gap_2()
+                            .items_center()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
+                                    .child(div().text_xs().text_color(p.text_tertiary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(full_str)),
+                            )
+                            .child(act_btn(("du-ex-cp", i), "Copy Path").on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy_s.clone()));
+                            })))
+                            .child(act_btn(("du-ex-sh", i), "Show in folder").on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(DiskEvent::ShowInFolder(show_p.clone()));
+                            })))
+                            .child(act_btn(("du-ex-rs", i), "Restore").on_click(cx.listener(move |v, _, _, cx| {
+                                v.remove_excluded(i, cx);
+                            }))),
+                    );
+                }
+            }
+            return v_flex()
+                .size_full()
+                .child(header)
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(body)
+                        .child(gpui_kit::component::scroll::Scrollbar::vertical(&self.excl_scroll).id("du-excl-scroll").mode(gpui_kit::component::scroll::ScrollbarMode::Always)),
+                )
+                .into_any_element();
+        }
+
         // ---- list (FolderSizes-style columns + DiskRoot safety filter & badges)
         let classifier = self.classifier.clone();
         let filter = self.safety_filter;
@@ -1607,6 +2057,7 @@ impl Render for DiskUsageView {
                 }))
                 .child(label)
         };
+        let show_tree = tab == Tab::Usage && self.usage_view == UsageViewMode::Tree;
         let list_header = v_flex()
             .flex_shrink_0()
             .border_b_1()
@@ -1620,7 +2071,66 @@ impl Render for DiskUsageView {
                     .child(filter_chip("sf-all", "All", None))
                     .child(filter_chip("sf-green", "Safe", Some(Safety::Green)))
                     .child(filter_chip("sf-yellow", "Check", Some(Safety::Yellow)))
-                    .child(filter_chip("sf-red", "Protected", Some(Safety::Red))),
+                    .child(filter_chip("sf-red", "Protected", Some(Safety::Red)))
+                    .when(show_tree, |d| {
+                        d.child(div().flex_1())
+                            .child(
+                                div()
+                                    .id("du-tr-exp")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(theme::RADIUS_SM)
+                                    .border_1()
+                                    .border_color(p.divider)
+                                    .bg(p.pressed)
+                                    .text_xs()
+                                    .text_color(p.text)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.hover))
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        if let Some(tr) = v.tree.clone() {
+                                            let mut stk = vec![v.cur];
+                                            let mut added = 0usize;
+                                            while let Some(nid) = stk.pop() {
+                                                for cid in tr.children(nid) {
+                                                    if tr.is_dir(cid) && !v.is_excluded(&tr.path(cid)) {
+                                                        v.tree_expanded.insert(cid);
+                                                        stk.push(cid);
+                                                        added += 1;
+                                                        if added >= 10_000 {
+                                                            break;
+                                                        }
+                                                    }
+                                                }
+                                                if added >= 10_000 {
+                                                    break;
+                                                }
+                                            }
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child("Expand All"),
+                            )
+                            .child(
+                                div()
+                                    .id("du-tr-col")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(theme::RADIUS_SM)
+                                    .border_1()
+                                    .border_color(p.divider)
+                                    .bg(p.pressed)
+                                    .text_xs()
+                                    .text_color(p.text)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.hover))
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        v.tree_expanded.clear();
+                                        cx.notify();
+                                    }))
+                                    .child("Collapse All"),
+                            )
+                    }),
             )
             .child(
                 h_flex()
@@ -1636,7 +2146,8 @@ impl Render for DiskUsageView {
                     .child(div().w(px(54.)).flex_shrink_0().text_right().child("Files")),
             );
         let mut list = v_flex().id("du-list").size_full().overflow_y_scroll().track_scroll(&self.list_scroll).p_1();
-        for (i, &id) in self.kids.iter().take(du_cfg.list_max_items).enumerate() {
+        let list_limit = if du_cfg.list_max_items == 0 { usize::MAX } else { du_cfg.list_max_items };
+        for (i, &id) in self.kids.iter().take(list_limit).enumerate() {
             let w = t.weight(id, metric);
             let frac = w as f32 / total as f32;
             let cat = category_of(t, id);
@@ -1873,25 +2384,24 @@ impl Render for DiskUsageView {
         };
 
         let show_list = tab != Tab::FolderMap && matches!(self.usage_view, UsageViewMode::Both | UsageViewMode::List);
-        let show_tree = tab == Tab::Usage && self.usage_view == UsageViewMode::Tree;
         let show_map = tab == Tab::FolderMap || matches!(self.usage_view, UsageViewMode::Both | UsageViewMode::Map);
 
         let mut list_hdr = Some(list_header);
         let tree_view: Option<AnyElement> = show_tree.then(|| {
             let mut flat: Vec<(u32, usize)> = Vec::new();
             let mut stack: Vec<(u32, usize)> = Vec::new();
-            let mut root_kids: Vec<u32> = t.children(cur).collect();
+            let mut root_kids: Vec<u32> = t.children(cur).filter(|&id| !self.is_excluded(&t.path(id))).collect();
             root_kids.sort_by(|&a, &b| t.weight(b, metric).cmp(&t.weight(a, metric)));
             for id in root_kids.into_iter().rev() {
                 stack.push((id, 0));
             }
             while let Some((id, depth)) = stack.pop() {
                 flat.push((id, depth));
-                if flat.len() >= du_cfg.tree_max_rows {
+                if du_cfg.tree_max_rows > 0 && flat.len() >= du_cfg.tree_max_rows {
                     break;
                 }
                 if t.is_dir(id) && self.tree_expanded.contains(&id) {
-                    let mut ch: Vec<u32> = t.children(id).collect();
+                    let mut ch: Vec<u32> = t.children(id).filter(|&cid| !self.is_excluded(&t.path(cid))).collect();
                     ch.sort_by(|&a, &b| t.weight(b, metric).cmp(&t.weight(a, metric)));
                     for cid in ch.into_iter().rev() {
                         stack.push((cid, depth + 1));
@@ -2079,7 +2589,10 @@ impl Render for DiskUsageView {
                         v.show_in_folder(focus, cx);
                     })))
                     .when(focus != cur, |d| {
-                        d.child(foot_btn("du-ft-del", "Delete").on_click(cx.listener(move |v, _, _, cx| {
+                        d.child(foot_btn("du-ft-excl", "Exclude").on_click(cx.listener(move |v, _, _, cx| {
+                            v.exclude_item(focus, cx);
+                        })))
+                        .child(foot_btn("du-ft-del", "Delete").on_click(cx.listener(move |v, _, _, cx| {
                             if let Some(tr) = v.tree.as_ref() {
                                 cx.emit(DiskEvent::Delete(tr.path(focus)));
                             }

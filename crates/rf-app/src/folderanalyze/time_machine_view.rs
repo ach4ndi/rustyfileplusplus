@@ -20,6 +20,8 @@ pub struct TimeMachineState {
     pub loaded: bool,
     pub error: Option<String>,
     pub notice: Option<String>,
+    pub scroll_left: ScrollHandle,
+    pub scroll_right: ScrollHandle,
     config_dir: Option<PathBuf>,
 }
 
@@ -33,6 +35,8 @@ impl TimeMachineState {
             loaded: false,
             error: None,
             notice: None,
+            scroll_left: ScrollHandle::new(),
+            scroll_right: ScrollHandle::new(),
             config_dir,
         }
     }
@@ -140,7 +144,7 @@ pub fn render_time_machine<V: 'static>(
     let body: AnyElement = if let Some(err) = &state.error {
         div().flex_1().p_6().text_sm().text_color(p.text_secondary).child(err.clone()).into_any_element()
     } else {
-        let mut left = v_flex().id("tm-snaps").w(px(260.)).flex_shrink_0().h_full().overflow_y_scroll().border_r_1().border_color(p.divider).p_2().gap_1();
+        let mut left = v_flex().id("tm-snaps").track_scroll(&state.scroll_left).size_full().overflow_hidden().overflow_y_scroll().p_2().gap_1();
         for (i, sh) in state.shadows.iter().enumerate() {
             let on = i == state.selected;
             let cb = on_select.clone();
@@ -159,7 +163,7 @@ pub fn render_time_machine<V: 'static>(
             );
         }
 
-        let mut right = v_flex().id("tm-items").flex_1().min_w_0().h_full().overflow_y_scroll().p_2().gap_1();
+        let mut right = v_flex().id("tm-items").track_scroll(&state.scroll_right).size_full().overflow_hidden().overflow_y_scroll().p_2().gap_1();
         if state.items.is_empty() {
             right = right.child(div().p_4().text_sm().text_color(p.text_tertiary).child("No items in this snapshot folder."));
         } else {
@@ -170,6 +174,7 @@ pub fn render_time_machine<V: 'static>(
                     SnapshotItemStatus::Same => ("Same", rgb(0x22c55e)),
                 };
                 let cb_rs = on_restore.clone();
+                let it_name = it.name.clone();
                 right = right.child(
                     h_flex()
                         .id(("tm-it", i))
@@ -179,6 +184,18 @@ pub fn render_time_machine<V: 'static>(
                         .items_center()
                         .border_b_1()
                         .border_color(p.divider)
+                        .hover(|s| s.bg(p.hover))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                            use crate::fluent_menu::{self, Item, Menu, MenuIcon};
+                            use gpui_kit::assets::IconName as L;
+                            let nm = it_name.clone();
+                            let items = vec![
+                                Item::action("Copy Name", MenuIcon::Lucide(L::Copy), move |_, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(nm.clone()));
+                                }),
+                            ];
+                            fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+                        }))
                         .child(div().w(px(64.)).text_xs().text_color(col).child(lbl))
                         .child(div().flex_1().text_xs().text_color(p.text).overflow_hidden().whitespace_nowrap().child(it.name.clone()))
                         .child(div().w(px(74.)).text_xs().text_color(p.text_tertiary).child(format::size(it.size)))
@@ -201,7 +218,42 @@ pub fn render_time_machine<V: 'static>(
                 );
             }
         }
-        h_flex().flex_1().min_h_0().w_full().overflow_hidden().child(left).child(right).into_any_element()
+        h_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .child(
+                div()
+                    .relative()
+                    .w(px(260.))
+                    .flex_shrink_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .border_r_1()
+                    .border_color(p.divider)
+                    .child(left)
+                    .child(
+                        gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll_left)
+                            .id("tm-snaps-scroll")
+                            .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(right)
+                    .child(
+                        gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll_right)
+                            .id("tm-items-scroll")
+                            .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                    ),
+            )
+            .into_any_element()
     };
 
     v_flex()

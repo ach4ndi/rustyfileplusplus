@@ -288,7 +288,35 @@ pub fn render_font_view<V: 'static>(
         .child(sub_btn("fv-langs", "Languages & OT", FontSubTab::Languages, cx))
         .child(sub_btn("fv-valid", "Validation", FontSubTab::Validation, cx))
         .child(div().flex_1())
-        .child(div().text_xs().text_color(p.text_tertiary).child(state.path.display().to_string()));
+        .child({
+            let f_path = state.path.clone();
+            let f_fam = state.meta.as_ref().map(|m| m.family.clone()).unwrap_or_default();
+            div()
+                .id("fv-path-lbl")
+                .text_xs()
+                .text_color(p.text_tertiary)
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                    use crate::fluent_menu::{self, Item, Menu, MenuIcon};
+                    use gpui_kit::assets::IconName as L;
+                    let pt = f_path.clone();
+                    let pc = f_path.display().to_string();
+                    let pf = f_fam.clone();
+                    let items = vec![
+                        Item::action("Open Folder in New Tab", MenuIcon::Lucide(L::FolderOpen), move |window, cx| {
+                            crate::workspace::open_path_select_in_tab(pt.clone(), window, cx);
+                        }),
+                        Item::action("Copy File Path", MenuIcon::Lucide(L::Copy), move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(pc.clone()));
+                        }),
+                        Item::action("Copy Font Family", MenuIcon::Lucide(L::FileText), move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(pf.to_string()));
+                        }),
+                    ];
+                    fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+                }))
+                .child(state.path.display().to_string())
+        });
 
     let Some(meta) = &state.meta else {
         return v_flex()

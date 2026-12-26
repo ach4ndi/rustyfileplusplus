@@ -72,6 +72,7 @@ pub struct ImageTabState {
     pub show_status_bar: bool,
     pub show_gallery_strip: bool,
     pub show_metadata_panel: bool,
+    pub meta_scroll: ScrollHandle,
     pub exif: Vec<(String, String)>,
     pub gallery_thumb_size: u32,
     pub gallery_radius: usize,
@@ -84,6 +85,8 @@ pub struct ImageTabState {
     pub pan_step_px: u32,
     pub middle_click_resets: bool,
     pub ocr_lang: String,
+    pub allow_external_anim_decode: bool,
+    pub anim_default_delay_ms: u32,
     pub status_note: Option<String>,
     pub loaded: bool,
     pub error: Option<String>,
@@ -132,6 +135,7 @@ impl ImageTabState {
             show_status_bar: cfg.show_status_bar,
             show_gallery_strip: cfg.show_gallery_strip,
             show_metadata_panel: cfg.show_metadata_panel,
+            meta_scroll: ScrollHandle::new(),
             exif: Vec::new(),
             gallery_thumb_size: cfg.gallery_thumb_size.clamp(40, 88),
             gallery_radius: cfg.gallery_radius.clamp(3, 40),
@@ -144,6 +148,8 @@ impl ImageTabState {
             pan_step_px: cfg.pan_step_px.clamp(20, 300),
             middle_click_resets: cfg.middle_click_resets,
             ocr_lang: if cfg.ocr_lang.trim().is_empty() { "eng".into() } else { cfg.ocr_lang },
+            allow_external_anim_decode: cfg.allow_external_anim_decode,
+            anim_default_delay_ms: cfg.anim_default_delay_ms.clamp(16, 1000),
             status_note: None,
             loaded: false,
             error: None,
@@ -199,6 +205,47 @@ impl ImageTabState {
         } else {
             self.file_size = 0;
             self.modified_text.clear();
+        }
+        // Animated/transparent AVIF fallback via tools\ffmpeg.exe (or PATH) when enabled.
+        let is_avif = self.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("avif"));
+        if is_avif && self.allow_external_anim_decode {
+            if let Some((ff_frames, ff_w, ff_h)) = decode_avif_with_ffmpeg(&self.path, self.max_decode_dim) {
+                self.frames.clear();
+                self.delays.clear();
+                let mut out_w = ff_w;
+                let mut out_h = ff_h;
+                for mut buf in ff_frames {
+                    if self.has_edits() {
+                        let mut dyn_img = image::DynamicImage::ImageRgba8(buf);
+                        match self.rot_deg {
+                            90 => dyn_img = dyn_img.rotate90(),
+                            180 => dyn_img = dyn_img.rotate180(),
+                            270 => dyn_img = dyn_img.rotate270(),
+                            _ => {}
+                        }
+                        if self.flip_h { dyn_img = dyn_img.fliph(); }
+                        if self.flip_v { dyn_img = dyn_img.flipv(); }
+                        buf = dyn_img.to_rgba8();
+                        out_w = buf.width();
+                        out_h = buf.height();
+                    }
+                    // RenderImage expects BGRA byte order.
+                    for px in buf.chunks_exact_mut(4) {
+                        px.swap(0, 2);
+                    }
+                    self.frames.push(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])));
+                    self.delays.push(self.anim_default_delay_ms.max(16));
+                }
+                self.dims = Some((out_w, out_h));
+                self.frame_idx = 0;
+                self.last_tick = Instant::now();
+                self.error = None;
+                self.status_note = Some(format!("AVIF decoded via ffmpeg ({} frame(s))", self.frames.len()));
+                return;
+            }
+        }
+        if is_avif && !self.allow_external_anim_decode {
+            self.status_note = Some("AVIF via Windows WIC (enable ffmpeg fallback in Settings for alpha/animation)".into());
         }
         match rf_win::look::decode::decode_full(&self.path, self.max_decode_dim) {
             Ok(dec) => {
@@ -684,20 +731,24 @@ pub fn render_image_tab<V: 'static>(
             .gap_1p5()
             .items_center()
             .justify_center()
-            .overflow_x_scroll()
+            .overflow_hidden()
             .border_t_1()
             .border_color(p.divider)
             .bg(p.pressed)
             .on_scroll(cx.listener(move |v, ev: &ScrollEvent, _, cx| {
-                // Vertical wheel on the filmstrip moves right on scroll-up, left on scroll-down.
-                let dy = match ev.delta {
-                    ScrollDelta::Pixels(p) => f32::from(p.y),
-                    ScrollDelta::Lines(l) => l.y,
+                // Wheel on the filmstrip steps exactly 1 file: scroll-up / right -> +1, scroll-down / left -> -1.
+                let (dx, dy) = match ev.delta {
+                    ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)),
+                    ScrollDelta::Lines(l) => (l.x, l.y),
                 };
-                if dy == 0.0 {
+                let delta = if dy.abs() >= 0.01 {
+                    if dy > 0.0 { 1 } else { -1 }
+                } else if dx.abs() >= 0.01 {
+                    if dx < 0.0 { 1 } else { -1 }
+                } else {
                     return;
-                }
-                cb_gal_step(v, if dy > 0.0 { 1 } else { -1 }, cx);
+                };
+                cb_gal_step(v, delta, cx);
                 cx.stop_propagation();
             }));
         for idx in win {
@@ -720,7 +771,15 @@ pub fn render_image_tab<V: 'static>(
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
                     .on_click(cx.listener(move |v, _, _, cx| cb_idx(v, idx, cx)))
-                    .child(img(pth).w(px(th)).h(px(th * 0.78)).object_fit(ObjectFit::Cover).rounded(px(2.)))
+                    .child(if active {
+                        if let Some(fr) = state.frames.first() {
+                            img(fr.clone()).w(px(th)).h(px(th * 0.78)).object_fit(ObjectFit::Contain).rounded(px(2.))
+                        } else {
+                            img(pth).w(px(th)).h(px(th * 0.78)).object_fit(ObjectFit::Cover).rounded(px(2.))
+                        }
+                    } else {
+                        img(pth).w(px(th)).h(px(th * 0.78)).object_fit(ObjectFit::Cover).rounded(px(2.))
+                    })
                     .child(div().w_full().text_xs().text_center().text_color(if active { p.text } else { p.text_tertiary }).overflow_hidden().text_ellipsis().whitespace_nowrap().child(short)),
             );
         }
@@ -790,8 +849,8 @@ pub fn render_image_tab<V: 'static>(
     let meta_panel = state.show_metadata_panel.then(|| {
         let mut rows = v_flex()
             .id("iv-meta-scroll")
-            .flex_1()
-            .min_h_0()
+            .track_scroll(&state.meta_scroll)
+            .size_full()
             .p_2p5()
             .gap_1()
             .overflow_hidden()
@@ -831,7 +890,18 @@ pub fn render_image_tab<V: 'static>(
             .border_l_1()
             .border_color(p.divider)
             .bg(p.window_bg)
-            .child(rows)
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .overflow_hidden()
+                    .child(rows)
+                    .child(
+                        gpui_kit::component::scroll::Scrollbar::vertical(&state.meta_scroll)
+                            .id("iv-meta-scrollbar")
+                            .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                    ),
+            )
     });
 
     v_flex()
@@ -842,6 +912,61 @@ pub fn render_image_tab<V: 'static>(
         .when_some(gallery_strip, |d, gs| d.child(gs))
         .when_some(status_bar, |d, sb| d.child(sb))
         .into_any_element()
+}
+
+fn find_ffmpeg_exe() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let local = dir.join("tools").join("ffmpeg.exe");
+            if local.is_file() {
+                return Some(local);
+            }
+        }
+    }
+    Some(PathBuf::from("ffmpeg"))
+}
+
+/// Decode animated and/or transparent AVIF frames via `ffmpeg` (preserving RGBA alpha).
+fn decode_avif_with_ffmpeg(path: &Path, max_dim: u32) -> Option<(Vec<image::RgbaImage>, u32, u32)> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let ffmpeg = find_ffmpeg_exe()?;
+    let tmp = std::env::temp_dir().join(format!(
+        "rf_avif_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&tmp).ok()?;
+    let pattern = tmp.join("f_%04d.png");
+    let scale = format!("scale='min({max_dim},iw)':'min({max_dim},ih)':force_original_aspect_ratio=decrease");
+    let status = std::process::Command::new(&ffmpeg)
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["-y", "-loglevel", "error", "-i"])
+        .arg(path)
+        .args(["-vf", &scale, "-pix_fmt", "rgba", "-frames:v", "120"])
+        .arg(&pattern)
+        .status();
+    let ok = status.map(|s| s.success()).unwrap_or(false);
+    let mut frames = Vec::new();
+    let (mut w, mut h) = (0u32, 0u32);
+    if ok {
+        if let Ok(rd) = std::fs::read_dir(&tmp) {
+            let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "png")).collect();
+            files.sort();
+            for fp in files {
+                if let Ok(im) = image::open(&fp) {
+                    let rgba = im.to_rgba8();
+                    if w == 0 {
+                        w = rgba.width();
+                        h = rgba.height();
+                    }
+                    frames.push(rgba);
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    if frames.is_empty() { None } else { Some((frames, w, h)) }
 }
 
 #[cfg(test)]

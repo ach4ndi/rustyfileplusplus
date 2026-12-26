@@ -23,11 +23,12 @@ pub struct TimelineState {
     pub filter_kind: Option<&'static str>,
     pub loaded: bool,
     pub notice: Option<String>,
+    pub scroll: ScrollHandle,
 }
 
 impl TimelineState {
     pub fn new(root: PathBuf) -> Self {
-        Self { root, events: Vec::new(), filter_kind: None, loaded: false, notice: None }
+        Self { root, events: Vec::new(), filter_kind: None, loaded: false, notice: None, scroll: ScrollHandle::new() }
     }
 
     pub fn ensure_loaded(&mut self) {
@@ -129,13 +130,14 @@ pub fn render_timeline<V: 'static>(
         .child(div().id("tl-ref").px_2p5().py_0p5().rounded(theme::RADIUS_SM).border_1().border_color(p.divider).bg(p.pressed).text_xs().text_color(p.text).cursor_pointer().on_click(cx.listener(move |v, _, _, cx| cb_ref(v, cx))).child("Refresh"))
         .child(div().id("tl-exp").px_2p5().py_0p5().rounded(theme::RADIUS_SM).bg(p.accent).text_xs().text_color(rgb(0x0b120e)).cursor_pointer().on_click(cx.listener(move |v, _, _, cx| cb_exp(v, cx))).child("Export CSV"));
 
-    let mut list = v_flex().id("tl-rows").flex_1().min_h_0().overflow_y_scroll();
+    let mut list = v_flex().id("tl-rows").track_scroll(&state.scroll).size_full().overflow_hidden().overflow_y_scroll();
     for (i, e) in state.events.iter().filter(|e| state.filter_kind.is_none_or(|k| e.kind == k)).take(600).enumerate() {
         let col = match e.kind {
             "Created" => rgb(0x22c55e),
             "Modified" => rgb(0x3898ec),
             _ => rgb(0xdcb22a),
         };
+        let ev_path = e.path.clone();
         list = list.child(
             h_flex()
                 .id(("tl-r", i))
@@ -144,6 +146,27 @@ pub fn render_timeline<V: 'static>(
                 .gap_2()
                 .border_b_1()
                 .border_color(p.divider)
+                .hover(|s| s.bg(p.hover))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                    use crate::fluent_menu::{self, Item, Menu, MenuIcon};
+                    use gpui_kit::assets::IconName as L;
+                    let p_open = PathBuf::from(&ev_path);
+                    let p_tab = PathBuf::from(&ev_path);
+                    let p_cp = ev_path.clone();
+                    let items = vec![
+                        Item::action("Open", MenuIcon::Lucide(L::SquareArrowOutUpRight), move |_, _| {
+                            let _ = std::process::Command::new("explorer.exe").arg(&p_open).spawn();
+                        }),
+                        Item::action("Open Folder in New Tab", MenuIcon::Lucide(L::FolderOpen), move |window, cx| {
+                            crate::workspace::open_path_select_in_tab(p_tab.clone(), window, cx);
+                        }),
+                        Item::Separator,
+                        Item::action("Copy Path", MenuIcon::Lucide(L::Copy), move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(p_cp.clone()));
+                        }),
+                    ];
+                    fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+                }))
                 .child(div().w(px(138.)).text_xs().font_family("Consolas").text_color(p.text_tertiary).child(e.time_str.clone()))
                 .child(div().w(px(68.)).text_xs().text_color(col).child(e.kind))
                 .child(div().flex_1().text_xs().text_color(p.text).overflow_hidden().whitespace_nowrap().child(e.path.clone())),
@@ -155,6 +178,19 @@ pub fn render_timeline<V: 'static>(
         .overflow_hidden()
         .child(bar)
         .when_some(state.notice.clone(), |d, n| d.child(div().flex_shrink_0().px_3().py_1().text_xs().text_color(p.accent).border_b_1().border_color(p.divider).child(n)))
-        .child(list)
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .child(list)
+                .child(
+                    gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll)
+                        .id("tl-scroll")
+                        .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                ),
+        )
         .into_any_element()
 }

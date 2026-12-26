@@ -13,10 +13,12 @@ pub enum ExportFormat {
     Xlsx,
     Html,
     Pdf,
+    Json,
+    Markdown,
 }
 
 impl ExportFormat {
-    pub const ALL: [Self; 4] = [Self::Csv, Self::Xlsx, Self::Html, Self::Pdf];
+    pub const ALL: [Self; 6] = [Self::Csv, Self::Xlsx, Self::Html, Self::Pdf, Self::Json, Self::Markdown];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -24,6 +26,8 @@ impl ExportFormat {
             Self::Xlsx => "XLSX",
             Self::Html => "HTML",
             Self::Pdf => "PDF",
+            Self::Json => "JSON",
+            Self::Markdown => "MD",
         }
     }
 
@@ -33,7 +37,26 @@ impl ExportFormat {
             Self::Xlsx => "xlsx",
             Self::Html => "html",
             Self::Pdf => "pdf",
+            Self::Json => "json",
+            Self::Markdown => "md",
         }
+    }
+}
+
+/// Bucket label for file age distribution reports.
+pub fn age_bucket_label(age_days: u64) -> &'static str {
+    if age_days < 7 {
+        "< 7 days"
+    } else if age_days < 30 {
+        "7–30 days"
+    } else if age_days < 180 {
+        "1–6 months"
+    } else if age_days < 365 {
+        "6–12 months"
+    } else if age_days < 1095 {
+        "1–3 years"
+    } else {
+        "> 3 years"
     }
 }
 
@@ -85,7 +108,7 @@ impl Default for ReportExportConfig {
             include_safety_col: true,
             include_allocated_col: true,
             include_timestamps: true,
-            max_rows: 1000,
+            max_rows: 0,
             csv_delimiter: ",".into(),
             report_title: "Disk Analyze Report".into(),
             output_subdir: "exports".into(),
@@ -118,5 +141,30 @@ impl ReportExportConfig {
             "\t" => "\t",
             _ => ",",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delimiter_and_round_trip_work() {
+        let mut cfg = ReportExportConfig::default();
+        assert_eq!(cfg.delimiter(), ",");
+        cfg.csv_delimiter = ";".into();
+        assert_eq!(cfg.delimiter(), ";");
+        cfg.csv_delimiter = "\t".into();
+        assert_eq!(cfg.delimiter(), "\t");
+        cfg.csv_delimiter = "invalid".into();
+        assert_eq!(cfg.delimiter(), ",");
+        let json = serde_json::to_string(&cfg).unwrap();
+        let back: ReportExportConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.delimiter(), ",");
+        assert_eq!(age_bucket_label(2), "< 7 days");
+        assert_eq!(age_bucket_label(45), "1–6 months");
+        assert_eq!(age_bucket_label(1500), "> 3 years");
+        assert_eq!(ExportFormat::Json.ext(), "json");
+        assert_eq!(ExportFormat::Markdown.ext(), "md");
     }
 }

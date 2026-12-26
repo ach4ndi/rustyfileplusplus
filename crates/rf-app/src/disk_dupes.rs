@@ -1568,7 +1568,10 @@ impl DupesView {
                             cx.notify();
                         }))
                     }))
-                    .child(btn("dup-q-cfg", p, "⚙ Settings", false, true).on_click(cx.listener(|_, _, window, cx| { crate::workspace::open_settings_tab_in(window, cx); }))),
+                    .child(btn("dup-q-cfg", p, "⚙ Settings", false, true).on_click(cx.listener(|_, _, window, cx| {
+                        crate::settings_view::open_page(crate::settings_view::Page::DuplicateSearch, cx);
+                        crate::workspace::open_settings_tab_in(window, cx);
+                    }))),
             )
             .child(
                 v_flex()

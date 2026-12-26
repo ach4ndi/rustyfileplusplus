@@ -36,16 +36,27 @@ pub struct BulkCreateState {
     pub raw_text: String,
     pub input: Option<Entity<InputState>>,
     pub notice: Option<String>,
+    pub scroll: ScrollHandle,
 }
 
 impl BulkCreateState {
     pub fn new(base_dir: PathBuf) -> Self {
+        let prefs = crate::settings::app_dir()
+            .as_deref()
+            .map(crate::folderanalyze::settings_page::BulkCreatePrefs::load)
+            .unwrap_or_default();
+        let mode = match prefs.default_mode.as_str() {
+            "folders" => BulkCreateMode::FoldersOnly,
+            "files" => BulkCreateMode::FilesOnly,
+            _ => BulkCreateMode::Auto,
+        };
         Self {
             base_dir,
-            mode: BulkCreateMode::Auto,
+            mode,
             raw_text: String::new(),
             input: None,
             notice: None,
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -159,7 +170,7 @@ pub fn render_bulk_create<V: 'static>(
     let cb_clear = on_clear.clone();
     let cb_go = on_create.clone();
 
-    let mut preview = v_flex().id("bc-prev").flex_1().min_h_0().overflow_y_scroll().gap_0p5().p_2().rounded(theme::RADIUS_SM).border_1().border_color(p.divider).bg(p.pressed);
+    let mut preview = v_flex().id("bc-prev").track_scroll(&state.scroll).size_full().overflow_hidden().overflow_y_scroll().gap_0p5().p_2().rounded(theme::RADIUS_SM).border_1().border_color(p.divider).bg(p.pressed);
     if entries.is_empty() {
         preview = preview.child(div().text_xs().text_color(p.text_tertiary).child("Example lines:\n  docs/\n  src/components/\n  README.md\n  notes/todo.txt"));
     } else {
@@ -225,6 +236,12 @@ pub fn render_bulk_create<V: 'static>(
                 .child(btn("bc-go", "Create All", true).on_click(cx.listener(move |v, _, _, cx| cb_go(v, cx)))),
         )
         .when_some(state.notice.clone(), |d, n| d.child(div().text_xs().text_color(p.accent).child(n)))
-        .child(preview)
+        .child(
+            div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(preview).child(
+                gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll)
+                    .id("bc-prev-scroll")
+                    .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+            ),
+        )
         .into_any_element()
 }

@@ -46,3 +46,16 @@ impl PermReporterConfig {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_round_trips_json() {
+        let cfg = PermReporterConfig::default();
+        let json = serde_json::to_string(&cfg).unwrap();
+        let back: PermReporterConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), json);
+    }
+}

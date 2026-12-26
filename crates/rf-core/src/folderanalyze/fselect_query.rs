@@ -448,9 +448,7 @@ pub fn run_fselect_query(input: &str, default_root: &Path) -> Result<Vec<AdvSear
             let Ok(rd) = std::fs::read_dir(&dir) else { continue };
             for ent in rd.flatten() {
                 visited += 1;
-                if visited > 25_000 {
-                    break;
-                }
+                let _ = visited;
                 let p = ent.path();
                 let Ok(meta) = ent.metadata() else { continue };
                 let is_dir = meta.is_dir();

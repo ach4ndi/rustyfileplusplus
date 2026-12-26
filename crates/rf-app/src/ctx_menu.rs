@@ -720,6 +720,18 @@ impl FolderView {
                 crate::folderanalyze::split_combine_view::set_next_inputs(queued_sc.clone());
                 cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::SplitCombine, target_sc.clone())));
             })));
+            let queued_fr: Vec<PathBuf> = items.to_vec();
+            let target_fr = target_dir.clone();
+            extra_menu.push(Item::action("Check Fragmentation (New Tab)", icon(L::LayoutGrid), act(me, move |_, _, cx| {
+                crate::folderanalyze::ntfs_tools_view::set_next_targets(queued_fr.clone(), Some(crate::folderanalyze::ntfs_tools_view::NtfsTab::Fragmentation));
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::NtfsTools, target_fr.clone())));
+            })));
+            let queued_bs: Vec<PathBuf> = items.to_vec();
+            let target_bs = target_dir.clone();
+            extra_menu.push(Item::action("Scan Bad Sectors (New Tab)", icon(L::ShieldAlert), act(me, move |_, _, cx| {
+                crate::folderanalyze::ntfs_tools_view::set_next_targets(queued_bs.clone(), Some(crate::folderanalyze::ntfs_tools_view::NtfsTab::BadSectors));
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::NtfsTools, target_bs.clone())));
+            })));
             if items.len() == 1 {
                 let nt = items[0].clone();
                 let hx = items[0].clone();
@@ -1210,6 +1222,16 @@ impl FolderView {
             extra_bg.push(Item::action("Inspect NTFS / Streams (New Tab)", icon(L::Database), act(me, move |_, _, cx| {
                 cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::NtfsTools, nt.clone())));
             })));
+            let fr_bg = dir.to_path_buf();
+            extra_bg.push(Item::action("Check Fragmentation (New Tab)", icon(L::LayoutGrid), act(me, move |_, _, cx| {
+                crate::folderanalyze::ntfs_tools_view::set_next_targets(vec![fr_bg.clone()], Some(crate::folderanalyze::ntfs_tools_view::NtfsTab::Fragmentation));
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::NtfsTools, fr_bg.clone())));
+            })));
+            let bs_bg = dir.to_path_buf();
+            extra_bg.push(Item::action("Scan Bad Sectors (New Tab)", icon(L::ShieldAlert), act(me, move |_, _, cx| {
+                crate::folderanalyze::ntfs_tools_view::set_next_targets(vec![bs_bg.clone()], Some(crate::folderanalyze::ntfs_tools_view::NtfsTab::BadSectors));
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::NtfsTools, bs_bg.clone())));
+            })));
             let tm = dir.to_path_buf();
             extra_bg.push(Item::action("Time Machine (Previous Versions)", icon(L::Clock), act(me, move |_, _, cx| {
                 cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::TimeMachine, tm.clone())));
@@ -1221,6 +1243,15 @@ impl FolderView {
             let lk = dir.to_path_buf();
             extra_bg.push(Item::action("Check File Locks / Unlocker (New Tab)", icon(L::Lock), act(me, move |_, _, cx| {
                 cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::FileLocker, lk.clone())));
+            })));
+            let cc = dir.to_path_buf();
+            extra_bg.push(Item::action("Clipboard Catcher", icon(L::Clipboard), act(me, move |_, _, cx| {
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::ClipboardCatcher, cc.clone())));
+            })));
+            let ar = dir.to_path_buf();
+            extra_bg.push(Item::action("Advanced Bulk Rename", icon(L::PencilLine), act(me, move |_, _, cx| {
+                crate::folderanalyze::adv_rename_view::set_next_inputs(vec![ar.clone()]);
+                cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::AdvancedRename, ar.clone())));
             })));
             v.push(Item::sub("Extra Features", icon(L::Wrench), extra_bg));
         }
@@ -1614,6 +1645,13 @@ impl FolderView {
                     sel_or_dir.clone(), sel_or_dir.clone(), target_dirs.clone(), target_dirs.clone(),
                     sel_or_dir.clone(), sel_or_dir.clone(),
                 );
+                let d15 = d14.clone();
+                let d16 = d14.clone();
+                let d17 = d12.clone();
+                let d18 = d12.clone();
+                let ar_in = sel_or_dir.clone();
+                let fr_in = sel_or_dir.clone();
+                let bs_in = sel_or_dir.clone();
 
                 vec![
                     Item::action("Find Duplicate Files", icon(L::Copy), act(&me, move |_, _, cx| {
@@ -1661,11 +1699,27 @@ impl FolderView {
                     Item::action("NTFS Tools (Streams / USN / Volume)", icon(L::Database), act(&me, move |_, _, cx| {
                         cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::NtfsTools, d12.clone())));
                     })),
+                    Item::action("Check Fragmentation", icon(L::LayoutGrid), act(&me, move |_, _, cx| {
+                        crate::folderanalyze::ntfs_tools_view::set_next_targets(fr_in.clone(), Some(crate::folderanalyze::ntfs_tools_view::NtfsTab::Fragmentation));
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::NtfsTools, d17.clone())));
+                    })),
+                    Item::action("Scan Bad Sectors", icon(L::ShieldAlert), act(&me, move |_, _, cx| {
+                        crate::folderanalyze::ntfs_tools_view::set_next_targets(bs_in.clone(), Some(crate::folderanalyze::ntfs_tools_view::NtfsTab::BadSectors));
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::NtfsTools, d18.clone())));
+                    })),
                     Item::action("Time Machine (Previous Versions)", icon(L::Clock), act(&me, move |_, _, cx| {
                         cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::TimeMachine, d13.clone())));
                     })),
                     Item::action("File Locker / Unlocker", icon(L::Lock), act(&me, move |_, _, cx| {
                         cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::FileLocker, d14.clone())));
+                    })),
+                    Item::Separator,
+                    Item::action("Advanced Bulk Rename", icon(L::PencilLine), act(&me, move |_, _, cx| {
+                        crate::folderanalyze::adv_rename_view::set_next_inputs(ar_in.clone());
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::AdvancedRename, d16.clone())));
+                    })),
+                    Item::action("Clipboard Catcher", icon(L::Clipboard), act(&me, move |_, _, cx| {
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Tool(rf_core::ToolKind::ClipboardCatcher, d15.clone())));
                     })),
                 ]
             }

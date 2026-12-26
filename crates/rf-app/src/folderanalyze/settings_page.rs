@@ -26,6 +26,98 @@ fn info_card(p: &Palette, title: &'static str, body: String) -> AnyElement {
         .into_any_element()
 }
 
+fn format_help_card(p: &Palette, title: &'static str, lines: &[&'static str]) -> AnyElement {
+    let mut box_el = v_flex()
+        .p_3()
+        .gap_1()
+        .rounded(theme::RADIUS_SM)
+        .border_1()
+        .border_color(p.divider)
+        .bg(p.pressed)
+        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.accent).child(title));
+    for &ln in lines {
+        box_el = box_el.child(div().text_xs().font_family("Consolas").text_color(p.text_secondary).child(ln));
+    }
+    box_el.into_any_element()
+}
+
+fn path_size_bytes(p: &std::path::Path) -> u64 {
+    if !p.exists() {
+        return 0;
+    }
+    if p.is_file() {
+        return std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    }
+    let mut total = 0u64;
+    let mut stack = vec![p.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let ep = e.path();
+            if ep.is_dir() {
+                stack.push(ep);
+            } else if let Ok(m) = e.metadata() {
+                total = total.saturating_add(m.len());
+            }
+        }
+    }
+    total
+}
+
+fn clear_cache_card(p: &Palette, id: &'static str, label: &'static str, rel_path: &'static str) -> AnyElement {
+    let target = crate::settings::app_dir().map(|d| d.join(rel_path));
+    let bytes = target.as_deref().map(path_size_bytes).unwrap_or(0);
+    let size_txt = if bytes == 0 {
+        "Empty".to_string()
+    } else {
+        rf_core::format::size(bytes)
+    };
+    let target_rm = target.clone();
+    h_flex()
+        .p_3()
+        .gap_3()
+        .items_center()
+        .rounded(theme::RADIUS_SM)
+        .border_1()
+        .border_color(p.divider)
+        .bg(p.pressed)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(label))
+                .child(div().text_xs().text_color(p.text_secondary).child(format!("config\\{rel_path}  ·  {size_txt}"))),
+        )
+        .child(
+            div()
+                .id(id)
+                .px_2p5()
+                .py_1()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(p.divider)
+                .bg(p.window_bg)
+                .text_xs()
+                .text_color(if bytes > 0 { rgb(0xd64e48) } else { p.text_tertiary.into() })
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover))
+                .on_click(move |_, window, cx| {
+                    if let Some(path) = &target_rm {
+                        if path.is_dir() {
+                            let _ = std::fs::remove_dir_all(path);
+                        } else if path.is_file() {
+                            let _ = std::fs::remove_file(path);
+                        }
+                    }
+                    window.refresh();
+                    cx.refresh_windows();
+                })
+                .child("Clear Cache"),
+        )
+        .into_any_element()
+}
+
 pub fn disk_usage_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
     let cfg = cfg_dir_text();
     let mut out = vec![
@@ -41,6 +133,10 @@ pub fn disk_usage_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
         ),
     ];
     out.extend(disk_usage_options_cards(p, false));
+    out.push(clear_cache_card(p, "du-clr-cache", "Disk Usage Cache & History", "disk_usage_history.json"));
+    out.push(clear_cache_card(p, "du-clr-snap", "Disk Usage Saved Snapshots", "snapshots"));
+    out.push(clear_cache_card(p, "du-clr-excl", "Disk Usage Excluded Paths", "disk_usage_excluded.json"));
+    out.push(clear_cache_card(p, "ar-clr-hist", "Advanced Bulk Rename Undo History", "adv_rename_history.json"));
     out
 }
 
@@ -53,6 +149,46 @@ pub fn folder_analyze_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
         ),
     ];
     out.extend(disk_usage_options_cards(p, true));
+    out.push(clear_cache_card(p, "fa-clr-cache", "Folder Analyze & Disk Usage Cache", r"cache\disk_usage"));
+    out.push(
+        h_flex()
+            .p_3()
+            .gap_2()
+            .items_center()
+            .rounded(theme::RADIUS_SM)
+            .border_1()
+            .border_color(p.divider)
+            .bg(p.pressed)
+            .child(div().flex_1().text_xs().text_color(p.text_secondary).child("Reset all File Reporter & Disk Usage limits to defaults (Unlimited)."))
+            .child(
+                div()
+                    .id("fa-reset")
+                    .px_3()
+                    .py_1()
+                    .rounded(theme::RADIUS_SM)
+                    .border_1()
+                    .border_color(p.divider)
+                    .bg(p.window_bg)
+                    .text_xs()
+                    .text_color(p.text)
+                    .cursor_pointer()
+                    .on_click(|_, window, cx| {
+                        save_disk_usage_config(&rf_core::folderanalyze::disk_usage_config::DiskUsageConfig::default());
+                        window.refresh();
+                        cx.refresh_windows();
+                    })
+                    .child("Reset to Defaults"),
+            )
+            .into_any_element(),
+    );
+    out.push(format_help_card(
+        p,
+        "File Reporter Format & Export Reference",
+        &[
+            "Reports: 18 built-in reports (Largest, Oldest, Newest, Types, Groups, Sizes, Names, Depths, Similar, Leftovers, Temp, Owners, Hidden, Empty, Media, Docs, Text, Archives).",
+            "Exports: CSV, XLSX (SpreadsheetML), HTML, PDF — saved to configured output directory or prompted.",
+        ],
+    ));
     out
 }
 
@@ -1197,6 +1333,353 @@ pub fn duplicate_search_page(p: &Palette, cx: &App) -> Vec<AnyElement> {
                 row
             })
             .into_any_element(),
+        v_flex()
+            .p_3()
+            .gap_2()
+            .rounded(theme::RADIUS_SM)
+            .border_1()
+            .border_color(p.divider)
+            .bg(p.pressed)
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Processing Destinations, Protection & Exclusions"))
+            .child({
+                let mv_d = cfg_dir.clone();
+                let mv_c = cfg_dir.clone();
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().text_xs().text_color(p.text_secondary).child(format!(
+                        "Move destination: {}",
+                        if opts.processing.move_dest.is_empty() { "<prompt / not set>" } else { &opts.processing.move_dest }
+                    )))
+                    .child(
+                        div()
+                            .id("dup-mv-brw")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.window_bg)
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| {
+                                let d = mv_d.clone();
+                                let rx = cx.prompt_for_paths(PathPromptOptions {
+                                    files: false,
+                                    directories: true,
+                                    multiple: false,
+                                    prompt: Some("Select default move destination folder".into()),
+                                });
+                                cx.spawn(async move |cx| {
+                                    if let Ok(Ok(Some(paths))) = rx.await {
+                                        if let (Some(chosen), Some(dir)) = (paths.into_iter().next(), d) {
+                                            let mut o = rf_core::folderanalyze::dupes_config::DuplicateOptions::load(&dir);
+                                            o.processing.move_dest = chosen.display().to_string();
+                                            o.save(&dir);
+                                            let _ = cx.update(|cx| cx.refresh_windows());
+                                        }
+                                    }
+                                }).detach();
+                            })
+                            .child("Browse…"),
+                    )
+                    .when(!opts.processing.move_dest.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id("dup-mv-clr")
+                                .px_2()
+                                .py_0p5()
+                                .rounded(theme::RADIUS_SM)
+                                .border_1()
+                                .border_color(p.divider)
+                                .text_xs()
+                                .text_color(p.text_secondary)
+                                .cursor_pointer()
+                                .on_click(move |_, window, cx| {
+                                    if let Some(dir) = &mv_c {
+                                        let mut o = rf_core::folderanalyze::dupes_config::DuplicateOptions::load(dir);
+                                        o.processing.move_dest.clear();
+                                        o.save(dir);
+                                    }
+                                    window.refresh();
+                                    cx.refresh_windows();
+                                })
+                                .child("Clear"),
+                        )
+                    })
+            })
+            .child({
+                let zp_d = cfg_dir.clone();
+                let zp_c = cfg_dir.clone();
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().text_xs().text_color(p.text_secondary).child(format!(
+                        "ZIP archive folder: {}",
+                        if opts.processing.zip_dest.is_empty() { "<prompt / not set>" } else { &opts.processing.zip_dest }
+                    )))
+                    .child(
+                        div()
+                            .id("dup-zp-brw")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.window_bg)
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| {
+                                let d = zp_d.clone();
+                                let rx = cx.prompt_for_paths(PathPromptOptions {
+                                    files: false,
+                                    directories: true,
+                                    multiple: false,
+                                    prompt: Some("Select default ZIP destination folder".into()),
+                                });
+                                cx.spawn(async move |cx| {
+                                    if let Ok(Ok(Some(paths))) = rx.await {
+                                        if let (Some(chosen), Some(dir)) = (paths.into_iter().next(), d) {
+                                            let mut o = rf_core::folderanalyze::dupes_config::DuplicateOptions::load(&dir);
+                                            o.processing.zip_dest = chosen.display().to_string();
+                                            o.save(&dir);
+                                            let _ = cx.update(|cx| cx.refresh_windows());
+                                        }
+                                    }
+                                }).detach();
+                            })
+                            .child("Browse…"),
+                    )
+                    .when(!opts.processing.zip_dest.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id("dup-zp-clr")
+                                .px_2()
+                                .py_0p5()
+                                .rounded(theme::RADIUS_SM)
+                                .border_1()
+                                .border_color(p.divider)
+                                .text_xs()
+                                .text_color(p.text_secondary)
+                                .cursor_pointer()
+                                .on_click(move |_, window, cx| {
+                                    if let Some(dir) = &zp_c {
+                                        let mut o = rf_core::folderanalyze::dupes_config::DuplicateOptions::load(dir);
+                                        o.processing.zip_dest.clear();
+                                        o.save(dir);
+                                    }
+                                    window.refresh();
+                                    cx.refresh_windows();
+                                })
+                                .child("Clear"),
+                        )
+                    })
+            })
+            .child({
+                let lg_d = cfg_dir.clone();
+                let lg_c = cfg_dir.clone();
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().text_xs().text_color(p.text_secondary).child(format!(
+                        "Processing log folder: {}",
+                        if opts.processing.log_path.is_empty() { "<config dir>" } else { &opts.processing.log_path }
+                    )))
+                    .child(
+                        div()
+                            .id("dup-lg-brw")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.window_bg)
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| {
+                                let d = lg_d.clone();
+                                let rx = cx.prompt_for_paths(PathPromptOptions {
+                                    files: false,
+                                    directories: true,
+                                    multiple: false,
+                                    prompt: Some("Select folder for duplicate processing logs".into()),
+                                });
+                                cx.spawn(async move |cx| {
+                                    if let Ok(Ok(Some(paths))) = rx.await {
+                                        if let (Some(chosen), Some(dir)) = (paths.into_iter().next(), d) {
+                                            let mut o = rf_core::folderanalyze::dupes_config::DuplicateOptions::load(&dir);
+                                            o.processing.log_path = chosen.join("dupes_processing.log").display().to_string();
+                                            o.save(&dir);
+                                            let _ = cx.update(|cx| cx.refresh_windows());
+                                        }
+                                    }
+                                }).detach();
+                            })
+                            .child("Browse…"),
+                    )
+                    .when(!opts.processing.log_path.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id("dup-lg-clr")
+                                .px_2()
+                                .py_0p5()
+                                .rounded(theme::RADIUS_SM)
+                                .border_1()
+                                .border_color(p.divider)
+                                .text_xs()
+                                .text_color(p.text_secondary)
+                                .cursor_pointer()
+                                .on_click(move |_, window, cx| {
+                                    if let Some(dir) = &lg_c {
+                                        let mut o = rf_core::folderanalyze::dupes_config::DuplicateOptions::load(dir);
+                                        o.processing.log_path.clear();
+                                        o.save(dir);
+                                    }
+                                    window.refresh();
+                                    cx.refresh_windows();
+                                })
+                                .child("Clear"),
+                        )
+                    })
+            })
+            .child(div().text_xs().text_color(p.text_secondary).child(format!(
+                "Excluded folders ({}): {} · Patterns ({}): {} · Exts ({}): {}",
+                opts.exclude.folders.len(),
+                if opts.exclude.folders.is_empty() { "none".into() } else { opts.exclude.folders.join("; ") },
+                opts.exclude.patterns.len(),
+                if opts.exclude.patterns.is_empty() { "none".into() } else { opts.exclude.patterns.join(", ") },
+                opts.exclude.extensions.len(),
+                if opts.exclude.extensions.is_empty() { "none".into() } else { opts.exclude.extensions.join(", ") },
+            )))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .child({
+                        let dir = cfg_dir.clone();
+                        div()
+                            .id("dup-ex-add-fld")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.window_bg)
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| {
+                                let d = dir.clone();
+                                let rx = cx.prompt_for_paths(PathPromptOptions {
+                                    files: false,
+                                    directories: true,
+                                    multiple: true,
+                                    prompt: Some("Add folder(s) to exclude from duplicate scans".into()),
+                                });
+                                cx.spawn(async move |cx| {
+                                    if let Ok(Ok(Some(paths))) = rx.await {
+                                        if let Some(cfg_d) = d {
+                                            let mut o = rf_core::folderanalyze::dupes_config::DuplicateOptions::load(&cfg_d);
+                                            for p in paths {
+                                                let s = p.display().to_string();
+                                                if !o.exclude.folders.contains(&s) {
+                                                    o.exclude.folders.push(s);
+                                                }
+                                            }
+                                            o.save(&cfg_d);
+                                            let _ = cx.update(|cx| cx.refresh_windows());
+                                        }
+                                    }
+                                }).detach();
+                            })
+                            .child("+ Exclude Folder…")
+                    })
+                    .child({
+                        let dir = cfg_dir.clone();
+                        div()
+                            .id("dup-ex-clr-all")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.window_bg)
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(d) = &dir {
+                                    let mut o = rf_core::folderanalyze::dupes_config::DuplicateOptions::load(d);
+                                    o.exclude.folders.clear();
+                                    o.exclude.patterns.clear();
+                                    o.exclude.extensions.clear();
+                                    o.save(d);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child("Clear Exclude Lists")
+                    })
+                    .child({
+                        let dir = cfg_dir.clone();
+                        div()
+                            .id("dup-edit-json")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.window_bg)
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .cursor_pointer()
+                            .on_click(move |_, _, _| {
+                                if let Some(d) = &dir {
+                                    let p = d.join("dupes_options.json");
+                                    if !p.exists() {
+                                        rf_core::folderanalyze::dupes_config::DuplicateOptions::default().save(d);
+                                    }
+                                    let _ = std::process::Command::new("notepad.exe").arg(p).spawn();
+                                }
+                            })
+                            .child("Edit dupes_options.json…")
+                    })
+                    .child({
+                        let dir = cfg_dir.clone();
+                        div()
+                            .id("dup-reset-all")
+                            .px_2p5()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.content_bg)
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(d) = &dir {
+                                    rf_core::folderanalyze::dupes_config::DuplicateOptions::default().save(d);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child("Reset All to Defaults")
+                    }),
+            )
+            .into_any_element(),
+        clear_cache_card(p, "dup-clr-cache", "Duplicate Hash & Image Cache", "img_hash_cache.json"),
+        format_help_card(
+            p,
+            "Duplicate Search Modes & Thresholds",
+            &[
+                "Hash engines: SHA-256 / BLAKE3 (exact), Same Name/Size, aHash/dHash/pHash/wHash/PDQ/ColorHash/Blockhash/TMK+PDQ (perceptual image), Audio/Image tag.",
+                "Config file: dupes_options.json · Cache: img_hash_cache.json (unlimited entries by default).",
+            ],
+        ),
     ]
 }
 
@@ -1295,37 +1778,258 @@ pub fn empty_folders_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             .child(toggle("ef-err", "Ignore errors during deletion", s.ignore_delete_errors, |o| o.ignore_delete_errors = !o.ignore_delete_errors))
             .child(toggle("ef-herr", "Hide scan errors", s.hide_scan_errors, |o| o.hide_scan_errors = !o.hide_scan_errors))
             .into_any_element(),
+        format_help_card(p, "Empty Folders Pattern & Mode Reference", &[
+            "Ignore globs:   .git  ·  *.tmp  ·  desktop.ini  ·  Thumbs.db  (one pattern or comma-separated)",
+            "Delete modes:   Recycle Bin (safe)  ·  Permanent  ·  Move to Folder  ·  Simulate (dry run)",
+        ]),
         v_flex()
             .p_3()
-            .gap_1p5()
+            .gap_2()
             .rounded(theme::RADIUS_SM)
             .border_1()
             .border_color(p.divider)
             .bg(p.pressed)
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Patterns & Advanced"))
-            .child(div().text_xs().text_color(p.text_secondary).child(format!("Ignore files: {}", s.ignore_file_patterns.join(", "))))
-            .child(div().text_xs().text_color(p.text_secondary).child(format!("Skip directories: {}", s.skip_dir_names.join(", "))))
-            .child(div().text_xs().text_color(p.text_tertiary).child(format!("Max depth (-1 = infinite): {} · Pause: {} ms · Loop error limit: {}", s.max_depth, s.delete_pause_ms, s.max_loop_errors)))
-            .child(
-                div()
-                    .id("ef-reset")
-                    .mt_1()
-                    .px_2p5()
-                    .py_1()
-                    .w(px(170.))
-                    .rounded(theme::RADIUS_SM)
-                    .border_1()
-                    .border_color(p.divider)
-                    .text_xs()
-                    .text_color(p.text)
-                    .cursor_pointer()
-                    .hover(|st| st.bg(p.hover))
-                    .on_click(move |_, _, _| {
-                        if let Some(d) = &dir_reset {
-                            rf_core::folderanalyze::empty_dirs::EmptyDirSettings::default().save(d);
-                        }
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Patterns, Deletion & Advanced"))
+            .child(toggle("ef-ret", "Retain folder structure when moving to quarantine folder", s.retain_structure_on_move, |o| o.retain_structure_on_move = !o.retain_structure_on_move))
+            .child(toggle("ef-par", "Delete parent folders recursively if they become empty", s.delete_parents_recursively, |o| o.delete_parents_recursively = !o.delete_parents_recursively))
+            .child(toggle("ef-kr", "Always keep the root target folder", s.keep_root_folder, |o| o.keep_root_folder = !o.keep_root_folder))
+            .child(toggle("ef-sym", "Ignore symlinks and junctions", s.ignore_symlinks, |o| o.ignore_symlinks = !o.ignore_symlinks))
+            .child(toggle("ef-cfm", "Ask confirmation before deleting empty folders", s.confirm_before_delete, |o| o.confirm_before_delete = !o.confirm_before_delete))
+            .child(toggle("ef-sb", "Always show scrollbars in Empty Folders view", s.always_show_scrollbars, |o| o.always_show_scrollbars = !o.always_show_scrollbars))
+            .child(toggle("ef-log", "Log deleted folder paths", s.log_deleted_paths, |o| o.log_deleted_paths = !o.log_deleted_paths))
+            .child({
+                let d_mv = cfg_dir.clone();
+                let d_mc = cfg_dir.clone();
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().text_xs().text_color(p.text_secondary).child(format!(
+                        "Move destination: {}",
+                        if s.move_dest_dir.is_empty() { "<not set>" } else { &s.move_dest_dir }
+                    )))
+                    .child(
+                        div()
+                            .id("ef-mv-brw")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.window_bg)
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| {
+                                let d = d_mv.clone();
+                                let rx = cx.prompt_for_paths(PathPromptOptions {
+                                    files: false,
+                                    directories: true,
+                                    multiple: false,
+                                    prompt: Some("Select quarantine folder for Move to Folder mode".into()),
+                                });
+                                cx.spawn(async move |cx| {
+                                    if let Ok(Ok(Some(paths))) = rx.await {
+                                        if let (Some(chosen), Some(cfg_d)) = (paths.into_iter().next(), d) {
+                                            let mut o = rf_core::folderanalyze::empty_dirs::EmptyDirSettings::load(&cfg_d);
+                                            o.move_dest_dir = chosen.display().to_string();
+                                            o.save(&cfg_d);
+                                            let _ = cx.update(|cx| cx.refresh_windows());
+                                        }
+                                    }
+                                }).detach();
+                            })
+                            .child("Browse…"),
+                    )
+                    .when(!s.move_dest_dir.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id("ef-mv-clr")
+                                .px_2()
+                                .py_0p5()
+                                .rounded(theme::RADIUS_SM)
+                                .border_1()
+                                .border_color(p.divider)
+                                .text_xs()
+                                .text_color(p.text_secondary)
+                                .cursor_pointer()
+                                .on_click(move |_, window, cx| {
+                                    if let Some(cfg_d) = &d_mc {
+                                        let mut o = rf_core::folderanalyze::empty_dirs::EmptyDirSettings::load(cfg_d);
+                                        o.move_dest_dir.clear();
+                                        o.save(cfg_d);
+                                    }
+                                    window.refresh();
+                                    cx.refresh_windows();
+                                })
+                                .child("Clear"),
+                        )
                     })
-                    .child("Reset to default settings"),
+            })
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Default view:"))
+                    .children([("tree", "Tree"), ("list", "List")].into_iter().enumerate().map(|(i, (vm, lbl))| {
+                        let on = s.default_view_mode == vm;
+                        let d = cfg_dir.clone();
+                        div()
+                            .id(("ef-vm", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.window_bg })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(cfg_d) = &d {
+                                    let mut o = rf_core::folderanalyze::empty_dirs::EmptyDirSettings::load(cfg_d);
+                                    o.default_view_mode = vm.into();
+                                    o.save(cfg_d);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(lbl)
+                    }))
+                    .child(div().text_xs().text_color(p.text_secondary).child("Max depth:"))
+                    .children([(-1i32, "Unlimited"), (2, "2"), (4, "4"), (8, "8"), (16, "16")].into_iter().enumerate().map(|(i, (md, lbl))| {
+                        let on = s.max_depth == md;
+                        let d = cfg_dir.clone();
+                        div()
+                            .id(("ef-md", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.window_bg })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(cfg_d) = &d {
+                                    let mut o = rf_core::folderanalyze::empty_dirs::EmptyDirSettings::load(cfg_d);
+                                    o.max_depth = md;
+                                    o.save(cfg_d);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(lbl)
+                    })),
+            )
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Delete pause:"))
+                    .children([(0u64, "0 ms"), (40, "40 ms"), (80, "80 ms"), (200, "200 ms")].into_iter().enumerate().map(|(i, (ms, lbl))| {
+                        let on = s.delete_pause_ms == ms;
+                        let d = cfg_dir.clone();
+                        div()
+                            .id(("ef-dp", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.window_bg })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(cfg_d) = &d {
+                                    let mut o = rf_core::folderanalyze::empty_dirs::EmptyDirSettings::load(cfg_d);
+                                    o.delete_pause_ms = ms;
+                                    o.save(cfg_d);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(lbl)
+                    }))
+                    .child(div().text_xs().text_color(p.text_secondary).child("Loop error limit:"))
+                    .children([(0u32, "Unlimited"), (10, "10"), (50, "50"), (100, "100")].into_iter().enumerate().map(|(i, (le, lbl))| {
+                        let on = s.max_loop_errors == le;
+                        let d = cfg_dir.clone();
+                        div()
+                            .id(("ef-le", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.window_bg })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(cfg_d) = &d {
+                                    let mut o = rf_core::folderanalyze::empty_dirs::EmptyDirSettings::load(cfg_d);
+                                    o.max_loop_errors = le;
+                                    o.save(cfg_d);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(lbl)
+                    })),
+            )
+            .child(div().text_xs().text_color(p.text_secondary).child(format!("Saved scan folders ({}): {} · Ignore files: {} · Skip dirs: {}", s.scan_folders.len(), if s.scan_folders.is_empty() { "none".into() } else { s.scan_folders.join("; ") }, s.ignore_file_patterns.join(", "), s.skip_dir_names.join(", "))))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child({
+                        let d_ed = cfg_dir.clone();
+                        div()
+                            .id("ef-edit-json")
+                            .px_2p5()
+                            .py_1()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.window_bg)
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, _, _| {
+                                if let Some(d) = &d_ed {
+                                    let p = d.join("empty_dirs.json");
+                                    if !p.exists() {
+                                        rf_core::folderanalyze::empty_dirs::EmptyDirSettings::default().save(d);
+                                    }
+                                    let _ = std::process::Command::new("notepad.exe").arg(p).spawn();
+                                }
+                            })
+                            .child("Edit Patterns & Lists (JSON)…")
+                    })
+                    .child(
+                        div()
+                            .id("ef-reset")
+                            .px_2p5()
+                            .py_1()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .hover(|st| st.bg(p.hover))
+                            .on_click(move |_, window, cx| {
+                                if let Some(d) = &dir_reset {
+                                    rf_core::folderanalyze::empty_dirs::EmptyDirSettings::default().save(d);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child("Reset to default settings"),
+                    ),
             )
             .into_any_element(),
     ]
@@ -1338,7 +2042,18 @@ pub struct ComparePrefs {
     pub ignore_case: bool,
     pub ignore_eol: bool,
     pub show_orphans: bool,
+    pub compare_hidden: bool,
+    pub compare_by_content: bool,
+    pub export_include_same: bool,
+    pub export_ask_path: bool,
+    pub export_default_dir: String,
     pub default_file_mode: String, // "text" | "hex" | "image"
+    pub mirrored_layout: bool,
+    pub show_color_highlights: bool,
+    pub show_inline_totals: bool,
+    pub show_ascii_in_hex: bool,
+    pub text_diff_font_size: u32,
+    pub auto_detect_file_mode: bool,
 }
 
 impl Default for ComparePrefs {
@@ -1348,7 +2063,18 @@ impl Default for ComparePrefs {
             ignore_case: false,
             ignore_eol: true,
             show_orphans: true,
+            compare_hidden: true,
+            compare_by_content: false,
+            export_include_same: true,
+            export_ask_path: true,
+            export_default_dir: String::new(),
             default_file_mode: "text".into(),
+            mirrored_layout: true,
+            show_color_highlights: true,
+            show_inline_totals: true,
+            show_ascii_in_hex: true,
+            text_diff_font_size: 12,
+            auto_detect_file_mode: true,
         }
     }
 }
@@ -1426,7 +2152,7 @@ pub struct GitToolsPrefs {
 impl Default for GitToolsPrefs {
     fn default() -> Self {
         Self {
-            max_commits: 100,
+            max_commits: 0,
             show_graph: true,
             show_diff_stats: true,
             show_untracked: false,
@@ -1539,9 +2265,124 @@ pub fn compare_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             .child(mk("cmp-case", "Ignore letter case", cfg.ignore_case, |c| c.ignore_case = !c.ignore_case))
             .child(mk("cmp-eol", "Ignore line endings (CRLF vs LF)", cfg.ignore_eol, |c| c.ignore_eol = !c.ignore_eol))
             .child(mk("cmp-orph", "Show orphans by default", cfg.show_orphans, |c| c.show_orphans = !c.show_orphans))
+            .child(mk("cmp-hid", "Include hidden files/folders", cfg.compare_hidden, |c| c.compare_hidden = !c.compare_hidden))
+            .child(mk("cmp-cnt", "Compare matching-size files by content (slower)", cfg.compare_by_content, |c| c.compare_by_content = !c.compare_by_content))
+            .child(div().pt_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Layout & Visuals (Mirrored pic 1 / Classic pic 2)"))
+            .child(mk("cmp-mir", "Mirrored layout (Name | Size | Date | >=< | Date | Size | Name)", cfg.mirrored_layout, |c| c.mirrored_layout = !c.mirrored_layout))
+            .child(mk("cmp-tint", "Show colored row highlights (orphan / mismatch / added / removed)", cfg.show_color_highlights, |c| c.show_color_highlights = !c.show_color_highlights))
+            .child(mk("cmp-tot", "Show inline byte/file/folder totals under path bars", cfg.show_inline_totals, |c| c.show_inline_totals = !c.show_inline_totals))
+            .child(mk("cmp-hex-a", "Show ASCII column in Binary Hex Compare", cfg.show_ascii_in_hex, |c| c.show_ascii_in_hex = !c.show_ascii_in_hex))
+            .child(mk("cmp-auto-m", "Auto-detect file compare mode (Text / Binary / Image)", cfg.auto_detect_file_mode, |c| c.auto_detect_file_mode = !c.auto_detect_file_mode))
+            .child({
+                let mut row = h_flex().gap_1().items_center()
+                    .child(div().text_xs().text_color(p.text).child("Text diff font size:"));
+                for (i, sz) in [10u32, 11, 12, 14, 16].into_iter().enumerate() {
+                    let on = cfg.text_diff_font_size == sz;
+                    let d = cfg_dir.clone();
+                    row = row.child(
+                        div()
+                            .id(("cmp-fs", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.pressed })
+                            .text_xs()
+                            .text_color(if on { p.text } else { p.text_secondary })
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(dir) = &d {
+                                    let mut c = ComparePrefs::load(dir);
+                                    c.text_diff_font_size = sz;
+                                    c.save(dir);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(format!("{sz} px")),
+                    );
+                }
+                row
+            })
+            .child(div().pt_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Report Export (CSV / XLSX / HTML / PDF)"))
+            .child(mk("cmp-exp-same", "Include identical ('Same') rows in exported reports", cfg.export_include_same, |c| c.export_include_same = !c.export_include_same))
+            .child(mk("cmp-exp-ask", "Ask where to save report each time (uncheck to use default folder)", cfg.export_ask_path, |c| c.export_ask_path = !c.export_ask_path))
+            .child({
+                let dir_pick = cfg_dir.clone();
+                let cur_dir = if cfg.export_default_dir.is_empty() { "Not set (uses Desktop)".into() } else { cfg.export_default_dir.clone() };
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().text_xs().text_color(p.text_secondary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(format!("Default report folder: {cur_dir}")))
+                    .child(
+                        div()
+                            .id("cmp-exp-dir")
+                            .px_2p5()
+                            .py_1()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.window_bg)
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.hover))
+                            .on_click(move |_, _, cx| {
+                                let rx = cx.prompt_for_paths(PathPromptOptions {
+                                    files: false,
+                                    directories: true,
+                                    multiple: false,
+                                    prompt: Some("Choose default Folder Compare report folder".into()),
+                                });
+                                let d = dir_pick.clone();
+                                cx.spawn(async move |cx| {
+                                    if let Ok(Ok(Some(paths))) = rx.await {
+                                        if let (Some(chosen), Some(cfg_d)) = (paths.into_iter().next(), d) {
+                                            let mut c = ComparePrefs::load(&cfg_d);
+                                            c.export_default_dir = chosen.display().to_string();
+                                            c.save(&cfg_d);
+                                            let _ = cx.update(|cx| cx.refresh_windows());
+                                        }
+                                    }
+                                }).detach();
+                            })
+                            .child("Browse…"),
+                    )
+            })
             .child(div().pt_1().text_xs().text_color(p.text_secondary).child("Default File Diff Mode"))
             .child(mode_row)
+            .child({
+                let d_rst = cfg_dir.clone();
+                div()
+                    .id("cmp-reset")
+                    .mt_1()
+                    .px_2p5()
+                    .py_1()
+                    .w(px(150.))
+                    .rounded(theme::RADIUS_SM)
+                    .border_1()
+                    .border_color(p.divider)
+                    .bg(p.window_bg)
+                    .text_xs()
+                    .text_color(p.text)
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        if let Some(dir) = &d_rst {
+                            ComparePrefs::default().save(dir);
+                        }
+                        window.refresh();
+                        cx.refresh_windows();
+                    })
+                    .child("Reset to Defaults")
+            })
             .into_any_element(),
+        format_help_card(p, "Compare Format & Mode Reference", &[
+            "Folder layout:   Mirrored (Name | Size | Date | >=< | Date | Size | Name) or Classic",
+            "Center glyphs:   ≈ Same  ·  ≠ Mismatch  ·  ← Left Orphan  ·  → Right Orphan",
+            "File modes:      Auto  ·  Text (UTF-8 line diff)  ·  Hex (16 B/row + ASCII)  ·  Image (PNG/JPEG/WebP)",
+            "Report exports:  CSV  ·  XLSX (SpreadsheetML XML)  ·  HTML  ·  PDF",
+        ]),
     ]
 }
 
@@ -1609,7 +2450,71 @@ pub fn drive_health_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             .child(mk("dh-sc", "Fall back to tools\\smartctl.exe for SATA / USB drives", cfg.smartctl_fallback, |c| c.smartctl_fallback = !c.smartctl_fallback))
             .child(div().pt_1().text_xs().text_color(p.text_secondary).child("Warning Temperature Highlight"))
             .child(warn_row)
+            .child(div().pt_1().text_xs().text_color(p.text_secondary).child("Critical Temperature Alert"))
+            .child({
+                let mut crit_row = h_flex().gap_1p5().flex_wrap();
+                for t in [70i32, 75, 80, 85, 90] {
+                    let on = cfg.crit_temp_c == t;
+                    let d = cfg_dir.clone();
+                    crit_row = crit_row.child(
+                        div()
+                            .id(("dh-crit", t as usize))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.pressed })
+                            .text_xs()
+                            .text_color(if on { p.text } else { p.text_secondary })
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(dir) = &d {
+                                    let mut c = DriveHealthPrefs::load(dir);
+                                    c.crit_temp_c = t;
+                                    c.save(dir);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(format!("{t}°C")),
+                    );
+                }
+                crit_row
+            })
+            .child({
+                let d_rst = cfg_dir.clone();
+                div()
+                    .id("dh-reset")
+                    .mt_1()
+                    .px_2p5()
+                    .py_1()
+                    .w(px(150.))
+                    .rounded(theme::RADIUS_SM)
+                    .border_1()
+                    .border_color(p.divider)
+                    .bg(p.window_bg)
+                    .text_xs()
+                    .text_color(p.text)
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        if let Some(dir) = &d_rst {
+                            DriveHealthPrefs::default().save(dir);
+                        }
+                        window.refresh();
+                        cx.refresh_windows();
+                    })
+                    .child("Reset to Defaults")
+            })
             .into_any_element(),
+        format_help_card(
+            p,
+            "Drive Health & SMART Reference",
+            &[
+                "NVMe drives: Built-in read-only IOCTL_STORAGE_QUERY_PROPERTY (no admin required).",
+                "SATA / USB drives: Optional tools\\smartctl.exe fallback.",
+            ],
+        ),
     ]
 }
 
@@ -1628,12 +2533,14 @@ pub fn font_viewer_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             .items_center()
             .cursor_pointer()
             .py_0p5()
-            .on_click(move |_, _, _| {
+            .on_click(move |_, window, cx| {
                 if let Some(d) = &dir {
                     let mut c = rf_core::folderanalyze::font_config::FontViewerConfig::load(d);
                     f(&mut c);
                     c.save(d);
                 }
+                window.refresh();
+                cx.refresh_windows();
             })
             .child(
                 div()
@@ -1669,12 +2576,14 @@ pub fn font_viewer_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
                 .text_xs()
                 .text_color(if on { p.text } else { p.text_secondary })
                 .cursor_pointer()
-                .on_click(move |_, _, _| {
+                .on_click(move |_, window, cx| {
                     if let Some(d) = &dir {
                         let mut c = rf_core::folderanalyze::font_config::FontViewerConfig::load(d);
                         c.default_size_px = sz;
                         c.save(d);
                     }
+                    window.refresh();
+                    cx.refresh_windows();
                 })
                 .child(format!("{sz} px")),
         );
@@ -1696,12 +2605,14 @@ pub fn font_viewer_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
                 .text_xs()
                 .text_color(if on { p.text } else { p.text_secondary })
                 .cursor_pointer()
-                .on_click(move |_, _, _| {
+                .on_click(move |_, window, cx| {
                     if let Some(d) = &dir {
                         let mut c = rf_core::folderanalyze::font_config::FontViewerConfig::load(d);
                         c.default_template = tpl;
                         c.save(d);
                     }
+                    window.refresh();
+                    cx.refresh_windows();
                 })
                 .child(tpl.label()),
         );
@@ -1745,17 +2656,95 @@ pub fn font_viewer_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Default Text Template"))
             .child(tpl_row)
             .into_any_element(),
+        v_flex()
+            .p_3()
+            .gap_2()
+            .rounded(theme::RADIUS_SM)
+            .border_1()
+            .border_color(p.divider)
+            .bg(p.pressed)
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Custom Sample Text"))
+            .child(div().text_xs().text_color(p.text_secondary).child(format!("Current: {}", cfg.custom_text)))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .children([
+                        ("Pangram", "The quick brown fox jumps over the lazy dog 0123456789"),
+                        ("Alphanumeric", "ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789"),
+                        ("Symbols", "!@#$%^&*()_+-=[]{}|;':\",./<>? ~`"),
+                        ("Numbers & Math", "0123456789 ± × ÷ = ≠ ≤ ≥ ∞ √ ∑"),
+                    ].into_iter().enumerate().map(|(i, (lbl, txt))| {
+                        let on = cfg.custom_text == txt;
+                        let dir = cfg_dir.clone();
+                        div()
+                            .id(("fv-ctxt", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.window_bg })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(d) = &dir {
+                                    let mut c = rf_core::folderanalyze::font_config::FontViewerConfig::load(d);
+                                    c.custom_text = txt.into();
+                                    c.save(d);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(lbl)
+                    }))
+                    .child({
+                        let dir = cfg_dir.clone();
+                        div()
+                            .id("fv-reset")
+                            .px_2p5()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.content_bg)
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(d) = &dir {
+                                    rf_core::folderanalyze::font_config::FontViewerConfig::default().save(d);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child("Reset to Defaults")
+                    }),
+            )
+            .into_any_element(),
+        format_help_card(
+            p,
+            "Font Viewer Format & Scope Reference",
+            &[
+                "Supported formats: .otf, .ttf, .ttc, .woff, .woff2.",
+                "Config file: font_viewer.json in your portable config directory.",
+            ],
+        ),
     ]
 }
 
 pub fn comic_viewer_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
+    use rf_core::folderanalyze::media_config::{
+        ComicFilter, ComicFitMode, ComicLayoutMode, ComicViewerConfig, ReadingDirection,
+    };
     let cfg_dir = crate::settings::app_dir();
     let cfg = cfg_dir
         .as_deref()
-        .map(rf_core::folderanalyze::media_config::ComicViewerConfig::load)
+        .map(ComicViewerConfig::load)
         .unwrap_or_default();
 
-    let toggle = |id: &'static str, label: &'static str, checked: bool, f: fn(&mut rf_core::folderanalyze::media_config::ComicViewerConfig)| -> AnyElement {
+    let toggle = |id: &'static str, label: &'static str, checked: bool, f: fn(&mut ComicViewerConfig)| -> AnyElement {
         let dir = cfg_dir.clone();
         h_flex()
             .id(id)
@@ -1763,12 +2752,14 @@ pub fn comic_viewer_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             .items_center()
             .cursor_pointer()
             .py_0p5()
-            .on_click(move |_, _, _| {
+            .on_click(move |_, window, cx| {
                 if let Some(d) = &dir {
-                    let mut c = rf_core::folderanalyze::media_config::ComicViewerConfig::load(d);
+                    let mut c = ComicViewerConfig::load(d);
                     f(&mut c);
                     c.save(d);
                 }
+                window.refresh();
+                cx.refresh_windows();
             })
             .child(
                 div()
@@ -1788,38 +2779,55 @@ pub fn comic_viewer_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             .into_any_element()
     };
 
-    let mut fit_row = h_flex().gap_1p5().flex_wrap();
-    for (i, mode) in rf_core::folderanalyze::media_config::ComicFitMode::ALL.into_iter().enumerate() {
-        let on = cfg.fit_mode == mode;
+    let pill = |id: (&'static str, usize), lbl: &'static str, on: bool, f: Box<dyn Fn(&mut ComicViewerConfig)>| -> AnyElement {
         let dir = cfg_dir.clone();
-        fit_row = fit_row.child(
-            div()
-                .id(("cv-cfg-fit", i))
-                .px_2()
-                .py_1()
-                .rounded(theme::RADIUS_SM)
-                .border_1()
-                .border_color(if on { p.accent } else { p.divider })
-                .bg(if on { p.selection } else { p.pressed })
-                .text_xs()
-                .text_color(if on { p.text } else { p.text_secondary })
-                .cursor_pointer()
-                .on_click(move |_, _, _| {
-                    if let Some(d) = &dir {
-                        let mut c = rf_core::folderanalyze::media_config::ComicViewerConfig::load(d);
-                        c.fit_mode = mode;
-                        c.save(d);
-                    }
-                })
-                .child(mode.label()),
-        );
+        div()
+            .id(id)
+            .px_2()
+            .py_0p5()
+            .rounded(theme::RADIUS_SM)
+            .border_1()
+            .border_color(if on { p.accent } else { p.divider })
+            .bg(if on { p.selection } else { p.window_bg })
+            .text_xs()
+            .text_color(if on { p.text } else { p.text_secondary })
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                if let Some(d) = &dir {
+                    let mut c = ComicViewerConfig::load(d);
+                    f(&mut c);
+                    c.save(d);
+                }
+                window.refresh();
+                cx.refresh_windows();
+            })
+            .child(lbl)
+            .into_any_element()
+    };
+
+    let mut fit_row = h_flex().gap_1p5().flex_wrap();
+    for (i, mode) in ComicFitMode::ALL.into_iter().enumerate() {
+        fit_row = fit_row.child(pill(("cv-cfg-fit", i), mode.label(), cfg.fit_mode == mode, Box::new(move |c| c.fit_mode = mode)));
+    }
+    let mut layout_row = h_flex().gap_1p5().flex_wrap();
+    for (i, lm) in ComicLayoutMode::ALL.into_iter().enumerate() {
+        layout_row = layout_row.child(pill(("cv-cfg-lay", i), lm.label(), cfg.layout_mode == lm, Box::new(move |c| c.layout_mode = lm)));
+    }
+    let dir_row = h_flex()
+        .gap_1p5()
+        .child(pill(("cv-cfg-dir", 0), ReadingDirection::LeftToRight.label(), cfg.reading_direction == ReadingDirection::LeftToRight, Box::new(|c| c.reading_direction = ReadingDirection::LeftToRight)))
+        .child(pill(("cv-cfg-dir", 1), ReadingDirection::RightToLeft.label(), cfg.reading_direction == ReadingDirection::RightToLeft, Box::new(|c| c.reading_direction = ReadingDirection::RightToLeft)));
+
+    let mut filter_row = h_flex().gap_1p5().flex_wrap();
+    for (i, fl) in [ComicFilter::Normal, ComicFilter::Warm, ComicFilter::HighContrast, ComicFilter::Invert].into_iter().enumerate() {
+        filter_row = filter_row.child(pill(("cv-cfg-flt", i), fl.label(), cfg.filter_mode == fl, Box::new(move |c| c.filter_mode = fl)));
     }
 
     vec![
         info_card(
             p,
             "Comic Viewer (CBZ, CBR, CB7, CBT)",
-            format!("Opens comic archive containers in a dedicated tab with page navigation sidebar and fit controls. Supports all decoded image formats including PNG, JPG, WebP, APNG, AVIF, and JXL.\nConfig file: {}\\comic_viewer.json", cfg_dir_text()),
+            format!("Opens comic archive containers in a dedicated tab with OpenComic-inspired layout, reading direction, loupe, and navigation.\nConfig file: {}\\comic_viewer.json", cfg_dir_text()),
         ),
         v_flex()
             .p_3()
@@ -1828,10 +2836,17 @@ pub fn comic_viewer_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             .border_1()
             .border_color(p.divider)
             .bg(p.pressed)
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Behavior"))
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Behavior & Navigation"))
             .child(toggle("cv-opt-dbl", "Open comic files in a new tab on double-click", cfg.open_on_double_click, |c| c.open_on_double_click = !c.open_on_double_click))
             .child(toggle("cv-opt-sb", "Show left page navigation sidebar by default", cfg.show_page_sidebar, |c| c.show_page_sidebar = !c.show_page_sidebar))
             .child(toggle("cv-opt-nat", "Sort pages naturally (page2 before page10)", cfg.sort_pages_natural, |c| c.sort_pages_natural = !c.sort_pages_natural))
+            .child(toggle("cv-opt-autosv", "Auto-save toolbar option changes immediately", cfg.auto_save_toolbar, |c| c.auto_save_toolbar = !c.auto_save_toolbar))
+            .child(toggle("cv-opt-winv", "Invert mouse wheel page direction", cfg.wheel_invert, |c| c.wheel_invert = !c.wheel_invert))
+            .child(toggle("cv-opt-wspr", "Mouse wheel steps by 2-page spread in Double Page mode", cfg.wheel_step_spread, |c| c.wheel_step_spread = !c.wheel_step_spread))
+            .child(toggle("cv-opt-cz", "Enable left/right click zones for Prev/Next page", cfg.click_zones_enabled, |c| c.click_zones_enabled = !c.click_zones_enabled))
+            .child(toggle("cv-opt-cov", "Keep cover page alone in Double Page mode", cfg.cover_alone_in_double, |c| c.cover_alone_in_double = !c.cover_alone_in_double))
+            .child(toggle("cv-opt-rem", "Remember last read page per comic", cfg.remember_progress, |c| c.remember_progress = !c.remember_progress))
+            .child(toggle("cv-opt-loop", "Loop back to first/last page at boundaries", cfg.loop_pages, |c| c.loop_pages = !c.loop_pages))
             .into_any_element(),
         v_flex()
             .p_3()
@@ -1840,20 +2855,85 @@ pub fn comic_viewer_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             .border_1()
             .border_color(p.divider)
             .bg(p.pressed)
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Default Fit Mode"))
-            .child(fit_row)
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Layout, Fit, Filter & Tuning"))
+            .child(h_flex().gap_2().items_center().child(div().text_xs().text_color(p.text_secondary).child("Fit:")).child(fit_row))
+            .child(h_flex().gap_2().items_center().child(div().text_xs().text_color(p.text_secondary).child("Layout:")).child(layout_row))
+            .child(h_flex().gap_2().items_center().child(div().text_xs().text_color(p.text_secondary).child("Direction:")).child(dir_row))
+            .child(h_flex().gap_2().items_center().child(div().text_xs().text_color(p.text_secondary).child("Filter:")).child(filter_row))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Wheel debounce:"))
+                    .children([0u64, 60, 120, 200, 350].into_iter().enumerate().map(|(i, ms)| {
+                        pill(("cv-wdeb", i), match ms { 0 => "0 ms", 60 => "60 ms", 120 => "120 ms", 200 => "200 ms", _ => "350 ms" }, cfg.wheel_debounce_ms == ms, Box::new(move |c| c.wheel_debounce_ms = ms))
+                    })),
+            )
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Loupe zoom:"))
+                    .children([1.5f32, 2.0, 2.5, 3.0, 4.0].into_iter().enumerate().map(|(i, z)| {
+                        pill(("cv-lz", i), match i { 0 => "1.5×", 1 => "2.0×", 2 => "2.5×", 3 => "3.0×", _ => "4.0×" }, (cfg.loupe_zoom - z).abs() < 0.05, Box::new(move |c| c.loupe_zoom = z))
+                    })),
+            )
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Webtoon gap:"))
+                    .children([0u32, 4, 8, 16, 24].into_iter().enumerate().map(|(i, g)| {
+                        pill(("cv-wgap", i), match g { 0 => "0 px", 4 => "4 px", 8 => "8 px", 16 => "16 px", _ => "24 px" }, cfg.webtoon_gap_px == g, Box::new(move |c| c.webtoon_gap_px = g))
+                    }))
+                    .child({
+                        let dir = cfg_dir.clone();
+                        div()
+                            .id("cv-reset")
+                            .px_2p5()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.content_bg)
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(d) = &dir {
+                                    ComicViewerConfig::default().save(d);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child("Reset to Defaults")
+                    }),
+            )
             .into_any_element(),
+        clear_cache_card(p, "cv-clr-cache", "Comic Extracted Pages Cache", r"cache\comic"),
+        format_help_card(
+            p,
+            "Comic Viewer Shortcuts & Formats",
+            &[
+                "Containers: .cbz (ZIP), .cbr (RAR), .cb7 (7z), .cbt (TAR), plus folder-of-images.",
+                "Navigation: Left/Right or A/D, Home/End, Space, Mouse Wheel (1 page or 1 spread), Click Zones, F11 Fullscreen, L Loupe.",
+            ],
+        ),
     ]
 }
 
 pub fn epub_viewer_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
+    use rf_core::folderanalyze::media_config::{EpubFontFamily, EpubViewerConfig, ReflowTheme};
     let cfg_dir = crate::settings::app_dir();
     let cfg = cfg_dir
         .as_deref()
-        .map(rf_core::folderanalyze::media_config::EpubViewerConfig::load)
+        .map(EpubViewerConfig::load)
         .unwrap_or_default();
 
-    let toggle = |id: &'static str, label: &'static str, checked: bool, f: fn(&mut rf_core::folderanalyze::media_config::EpubViewerConfig)| -> AnyElement {
+    let toggle = |id: &'static str, label: &'static str, checked: bool, f: fn(&mut EpubViewerConfig)| -> AnyElement {
         let dir = cfg_dir.clone();
         h_flex()
             .id(id)
@@ -1861,12 +2941,14 @@ pub fn epub_viewer_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             .items_center()
             .cursor_pointer()
             .py_0p5()
-            .on_click(move |_, _, _| {
+            .on_click(move |_, window, cx| {
                 if let Some(d) = &dir {
-                    let mut c = rf_core::folderanalyze::media_config::EpubViewerConfig::load(d);
+                    let mut c = EpubViewerConfig::load(d);
                     f(&mut c);
                     c.save(d);
                 }
+                window.refresh();
+                cx.refresh_windows();
             })
             .child(
                 div()
@@ -1886,38 +2968,50 @@ pub fn epub_viewer_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             .into_any_element()
     };
 
-    let mut sz_row = h_flex().gap_1p5().flex_wrap();
-    for sz in [12u32, 14, 16, 18, 20, 24] {
-        let on = cfg.font_size_px == sz;
+    let pill = |id: (&'static str, usize), lbl: &'static str, on: bool, f: Box<dyn Fn(&mut EpubViewerConfig)>| -> AnyElement {
         let dir = cfg_dir.clone();
-        sz_row = sz_row.child(
-            div()
-                .id(("ep-cfg-sz", sz as usize))
-                .px_2()
-                .py_1()
-                .rounded(theme::RADIUS_SM)
-                .border_1()
-                .border_color(if on { p.accent } else { p.divider })
-                .bg(if on { p.selection } else { p.pressed })
-                .text_xs()
-                .text_color(if on { p.text } else { p.text_secondary })
-                .cursor_pointer()
-                .on_click(move |_, _, _| {
-                    if let Some(d) = &dir {
-                        let mut c = rf_core::folderanalyze::media_config::EpubViewerConfig::load(d);
-                        c.font_size_px = sz;
-                        c.save(d);
-                    }
-                })
-                .child(format!("{sz} px")),
-        );
+        div()
+            .id(id)
+            .px_2()
+            .py_0p5()
+            .rounded(theme::RADIUS_SM)
+            .border_1()
+            .border_color(if on { p.accent } else { p.divider })
+            .bg(if on { p.selection } else { p.window_bg })
+            .text_xs()
+            .text_color(if on { p.text } else { p.text_secondary })
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                if let Some(d) = &dir {
+                    let mut c = EpubViewerConfig::load(d);
+                    f(&mut c);
+                    c.save(d);
+                }
+                window.refresh();
+                cx.refresh_windows();
+            })
+            .child(lbl)
+            .into_any_element()
+    };
+
+    let mut sz_row = h_flex().gap_1p5().flex_wrap();
+    for (i, sz) in [12u32, 14, 16, 18, 20, 24].into_iter().enumerate() {
+        sz_row = sz_row.child(pill(("ep-cfg-sz", i), match sz { 12 => "12 px", 14 => "14 px", 16 => "16 px", 18 => "18 px", 20 => "20 px", _ => "24 px" }, cfg.font_size_px == sz, Box::new(move |c| c.font_size_px = sz)));
+    }
+    let mut th_row = h_flex().gap_1p5().flex_wrap();
+    for (i, th) in ReflowTheme::ALL.into_iter().enumerate() {
+        th_row = th_row.child(pill(("ep-cfg-th", i), th.label(), cfg.theme == th, Box::new(move |c| c.theme = th)));
+    }
+    let mut ff_row = h_flex().gap_1p5().flex_wrap();
+    for (i, ff) in [EpubFontFamily::Serif, EpubFontFamily::Sans, EpubFontFamily::Mono].into_iter().enumerate() {
+        ff_row = ff_row.child(pill(("ep-cfg-ff", i), ff.label(), cfg.font_family == ff, Box::new(move |c| c.font_family = ff)));
     }
 
     vec![
         info_card(
             p,
             "EPUB Reader",
-            format!("Opens .epub ebooks in a dedicated reader tab with chapter navigation and portable bookmarks.\nConfig: {}\\epub_viewer.json · Bookmarks: {}\\epub_bookmarks.json", cfg_dir_text(), cfg_dir_text()),
+            format!("Opens .epub ebooks in a dedicated Readest-inspired reader tab with TOC, bookmarks, annotations, TTS, and typography controls.\nConfig: {}\\epub_viewer.json · Bookmarks: {}\\epub_bookmarks.json", cfg_dir_text(), cfg_dir_text()),
         ),
         v_flex()
             .p_3()
@@ -1929,6 +3023,11 @@ pub fn epub_viewer_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Behavior"))
             .child(toggle("ep-opt-dbl", "Open EPUB files in a new tab on double-click", cfg.open_on_double_click, |c| c.open_on_double_click = !c.open_on_double_click))
             .child(toggle("ep-opt-sb", "Show Table of Contents & Bookmarks sidebar by default", cfg.show_toc_sidebar, |c| c.show_toc_sidebar = !c.show_toc_sidebar))
+            .child(toggle("ep-opt-autosv", "Auto-save toolbar option changes immediately", cfg.auto_save_toolbar, |c| c.auto_save_toolbar = !c.auto_save_toolbar))
+            .child(toggle("ep-opt-rtime", "Show estimated reading time in footer", cfg.show_reading_time, |c| c.show_reading_time = !c.show_reading_time))
+            .child(toggle("ep-opt-rem", "Remember last read chapter & scroll position", cfg.remember_progress, |c| c.remember_progress = !c.remember_progress))
+            .child(toggle("ep-opt-2col", "Default to 2-column spread layout", cfg.spread_2col, |c| c.spread_2col = !c.spread_2col))
+            .child(toggle("ep-opt-foot", "Show bottom progress bar & page indicator", cfg.show_footer_progress, |c| c.show_footer_progress = !c.show_footer_progress))
             .into_any_element(),
         v_flex()
             .p_3()
@@ -1937,9 +3036,62 @@ pub fn epub_viewer_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             .border_1()
             .border_color(p.divider)
             .bg(p.pressed)
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Default Reading Font Size"))
-            .child(sz_row)
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Typography & Theme"))
+            .child(h_flex().gap_2().items_center().child(div().text_xs().text_color(p.text_secondary).child("Theme:")).child(th_row))
+            .child(h_flex().gap_2().items_center().child(div().text_xs().text_color(p.text_secondary).child("Font:")).child(ff_row))
+            .child(h_flex().gap_2().items_center().child(div().text_xs().text_color(p.text_secondary).child("Font size:")).child(sz_row))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Line height:"))
+                    .children([120u32, 140, 160, 180, 200].into_iter().enumerate().map(|(i, lh)| {
+                        pill(("ep-lh", i), match lh { 120 => "120%", 140 => "140%", 160 => "160%", 180 => "180%", _ => "200%" }, cfg.line_height_pct == lh, Box::new(move |c| c.line_height_pct = lh))
+                    })),
+            )
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Max column width:"))
+                    .children([600u32, 680, 760, 900, 1100].into_iter().enumerate().map(|(i, wd)| {
+                        pill(("ep-wd", i), match wd { 600 => "600 px", 680 => "680 px", 760 => "760 px", 900 => "900 px", _ => "1100 px" }, cfg.max_width_px == wd, Box::new(move |c| c.max_width_px = wd))
+                    }))
+                    .child({
+                        let dir = cfg_dir.clone();
+                        div()
+                            .id("ep-reset")
+                            .px_2p5()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.content_bg)
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(d) = &dir {
+                                    EpubViewerConfig::default().save(d);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child("Reset to Defaults")
+                    }),
+            )
             .into_any_element(),
+        clear_cache_card(p, "ep-clr-cache", "EPUB Extracted Chapters Cache", r"cache\epub"),
+        format_help_card(
+            p,
+            "EPUB Reader Shortcuts & Formats",
+            &[
+                "Supported format: .epub (EPUB 2 & EPUB 3 containers).",
+                "Navigation: Left/Right or PageUp/PageDown, Ctrl+F in-book search, B bookmark, F11 Fullscreen.",
+            ],
+        ),
     ]
 }
 
@@ -2014,7 +3166,7 @@ pub fn image_viewer_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
                         window.refresh();
                         cx.refresh_windows();
                     })
-                    .child(val.to_string()),
+                    .child(if val == 0 { "Unlimited".into() } else { val.to_string() }),
             );
         }
         row
@@ -2309,6 +3461,87 @@ pub fn image_viewer_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
                     ),
             )
             .into_any_element(),
+        v_flex()
+            .p_3()
+            .gap_2()
+            .rounded(theme::RADIUS_SM)
+            .border_1()
+            .border_color(p.divider)
+            .bg(p.pressed)
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Animation & Middle-Click"))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Default frame delay:"))
+                    .children([50u32, 100, 150, 250, 500].into_iter().enumerate().map(|(i, ms)| {
+                        let on = cfg.anim_default_delay_ms == ms;
+                        let dir = cfg_dir.clone();
+                        div()
+                            .id(("iv-adel", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.window_bg })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(d) = &dir {
+                                    let mut c = rf_core::folderanalyze::media_config::ImageViewerConfig::load(d);
+                                    c.anim_default_delay_ms = ms;
+                                    c.save(d);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(format!("{ms} ms"))
+                    })),
+            )
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Middle-click action:"))
+                    .children(rf_core::folderanalyze::media_config::MiddleClickAction::ALL.into_iter().enumerate().map(|(i, act)| {
+                        let on = cfg.middle_click_action == act;
+                        let dir = cfg_dir.clone();
+                        div()
+                            .id(("iv-mca", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.window_bg })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(d) = &dir {
+                                    let mut c = rf_core::folderanalyze::media_config::ImageViewerConfig::load(d);
+                                    c.middle_click_action = act;
+                                    c.save(d);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(act.label())
+                    })),
+            )
+            .into_any_element(),
+        format_help_card(
+            p,
+            "Image Viewer Formats & Controls",
+            &[
+                "Formats: PNG, JPEG, WebP, GIF, BMP, ICO, TIFF, TGA, AVIF (transparent/animated), JXL, SVG, PSD, RAW.",
+                "Controls: Wheel zoom/prev-next, Space play/pause animation, G gallery strip, O OCR text copy.",
+            ],
+        ),
     ]
 }
 
@@ -2320,36 +3553,91 @@ pub fn file_assoc_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
         .unwrap_or_default();
 
     let dir_en = cfg_dir.clone();
-    let en_toggle = h_flex()
-        .id("fa-enable")
-        .gap_2()
-        .items_center()
-        .cursor_pointer()
-        .py_0p5()
-        .on_click(move |_, window, cx| {
-            if let Some(d) = &dir_en {
-                let mut c = rf_core::folderanalyze::file_assoc::FileAssocConfig::load(d);
-                c.enabled = !c.enabled;
-                c.save(d);
-            }
-            window.refresh();
-            cx.refresh_windows();
-        })
+    let en_toggle = v_flex()
+        .gap_1p5()
         .child(
-            div()
-                .size(px(14.))
-                .rounded(px(3.))
-                .border_1()
-                .border_color(if cfg.enabled { p.accent } else { p.divider })
-                .when(cfg.enabled, |d| d.bg(p.accent))
-                .flex()
+            h_flex()
+                .id("fa-enable")
+                .gap_2()
                 .items_center()
-                .justify_center()
-                .text_xs()
-                .text_color(rgb(0xffffff))
-                .when(cfg.enabled, |d| d.child("✓")),
+                .cursor_pointer()
+                .py_0p5()
+                .on_click(move |_, window, cx| {
+                    if let Some(d) = &dir_en {
+                        let mut c = rf_core::folderanalyze::file_assoc::FileAssocConfig::load(d);
+                        c.enabled = !c.enabled;
+                        c.save(d);
+                    }
+                    window.refresh();
+                    cx.refresh_windows();
+                })
+                .child(
+                    div()
+                        .size(px(14.))
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(if cfg.enabled { p.accent } else { p.divider })
+                        .when(cfg.enabled, |d| d.bg(p.accent))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xs()
+                        .text_color(rgb(0xffffff))
+                        .when(cfg.enabled, |d| d.child("✓")),
+                )
+                .child(div().text_xs().text_color(p.text).child("Enable Custom File Associations")),
         )
-        .child(div().text_xs().text_color(p.text).child("Enable Custom File Associations (override double-click app)"));
+        .child({
+            let d_pr = cfg_dir.clone();
+            let sys_pri = cfg.priority == rf_core::folderanalyze::file_assoc::AssocPriority::SystemOpenWithOnly;
+            mini_toggle(
+                "fa-pri-sys",
+                "Global override: keep built-in / system default on double-click (all rules Open With only)",
+                sys_pri,
+                p,
+                move || {
+                    if let Some(d) = &d_pr {
+                        let mut c = rf_core::folderanalyze::file_assoc::FileAssocConfig::load(d);
+                        c.priority = if c.priority == rf_core::folderanalyze::file_assoc::AssocPriority::SystemOpenWithOnly {
+                            rf_core::folderanalyze::file_assoc::AssocPriority::CustomOverride
+                        } else {
+                            rf_core::folderanalyze::file_assoc::AssocPriority::SystemOpenWithOnly
+                        };
+                        c.save(d);
+                    }
+                },
+            )
+        })
+        .child({
+            let d_sh = cfg_dir.clone();
+            mini_toggle("fa-shift-byp", "Hold Shift while double-clicking to bypass custom associations", cfg.shift_bypasses, p, move || {
+                if let Some(d) = &d_sh {
+                    let mut c = rf_core::folderanalyze::file_assoc::FileAssocConfig::load(d);
+                    c.shift_bypasses = !c.shift_bypasses;
+                    c.save(d);
+                }
+            })
+        })
+        .child({
+            let d_ic = cfg_dir.clone();
+            mini_toggle("fa-ic-en", "Enable Custom Extension Icons (.ico / .png / .svg / exe,idx)", cfg.custom_icons_enabled, p, move || {
+                if let Some(d) = &d_ic {
+                    let mut c = rf_core::folderanalyze::file_assoc::FileAssocConfig::load(d);
+                    c.custom_icons_enabled = !c.custom_icons_enabled;
+                    c.save(d);
+                }
+            })
+        })
+        .child({
+            let d_inh = cfg_dir.clone();
+            mini_toggle("fa-ic-inh", "Auto-inherit extension icon from associated program", cfg.auto_inherit_icons, p, move || {
+                if let Some(d) = &d_inh {
+                    let mut c = rf_core::folderanalyze::file_assoc::FileAssocConfig::load(d);
+                    c.auto_inherit_icons = !c.auto_inherit_icons;
+                    c.save(d);
+                }
+            })
+        });
 
     let mut rules_list = v_flex().gap_1();
     for (i, rule) in cfg.rules.iter().enumerate() {
@@ -2446,6 +3734,37 @@ pub fn file_assoc_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
                         })
                         .child(rule.display_line()),
                 )
+                .when(!is_hdr, |d| {
+                    let dir_ow = cfg_dir.clone();
+                    let ow_only = rule.open_with_only;
+                    d.child(
+                        div()
+                            .id(("fa-ow", i))
+                            .px_1p5()
+                            .py_0p5()
+                            .flex_shrink_0()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if ow_only { p.divider } else { p.accent })
+                            .bg(if ow_only { p.window_bg } else { p.selection })
+                            .text_size(px(10.))
+                            .text_color(if ow_only { p.text_secondary } else { p.text })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.hover))
+                            .on_click(move |_, window, cx| {
+                                if let Some(d) = &dir_ow {
+                                    let mut c = rf_core::folderanalyze::file_assoc::FileAssocConfig::load(d);
+                                    if let Some(r) = c.rules.get_mut(i) {
+                                        r.open_with_only = !r.open_with_only;
+                                    }
+                                    c.save(d);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(if ow_only { "Open With" } else { "Dbl-Click" }),
+                    )
+                })
                 .when(can_up, |d| {
                     d.child(
                         div()
@@ -2816,6 +4135,13 @@ pub fn file_assoc_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             )
             .child(icon_rows)
             .into_any_element(),
+        format_help_card(p, "File Association Rule & Icon Format Reference", &[
+            "Rule line:     +ext1;ext2>program.exe   (+ = enabled, - = disabled, ##Header## = section header)",
+            "Relative path: +pdf>tools\\sumatra.exe  (resolved against <exe_dir>)  |  PATH: +png>notepad.exe",
+            "Arg tokens:    %1 / <file> = file path  ·  %dir% = folder  ·  %name% = filename  ·  %ext% = extension",
+            "Per-entry:     Click [Dbl-Click] / [Open With] on each row to control double-click override per rule",
+            "Icon rule:     ext>icons\\custom.ico  (or .png / app.exe,0)",
+        ]),
     ]
 }
 
@@ -2833,7 +4159,7 @@ pub fn git_tools_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
         })
     };
     let mut lim_row = h_flex().gap_1p5().flex_wrap();
-    for n in [50usize, 100, 250, 500] {
+    for n in [0usize, 50, 100, 250, 500, 1000] {
         let on = cfg.max_commits == n;
         let d = cfg_dir.clone();
         lim_row = lim_row.child(
@@ -2857,7 +4183,7 @@ pub fn git_tools_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
                     window.refresh();
                     cx.refresh_windows();
                 })
-                .child(format!("{n}")),
+                .child(if n == 0 { "Unlimited".into() } else { format!("{n}") }),
         );
     }
     vec![
@@ -2880,7 +4206,39 @@ pub fn git_tools_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             .child(mk("git-rst", "Confirm before resetting file to revision", cfg.confirm_reset, |c| c.confirm_reset = !c.confirm_reset))
             .child(div().pt_1().text_xs().text_color(p.text_secondary).child("Max Commits Loaded"))
             .child(lim_row)
+            .child({
+                let d_rst = cfg_dir.clone();
+                div()
+                    .id("git-reset")
+                    .mt_1()
+                    .px_2p5()
+                    .py_1()
+                    .w(px(150.))
+                    .rounded(theme::RADIUS_SM)
+                    .border_1()
+                    .border_color(p.divider)
+                    .bg(p.window_bg)
+                    .text_xs()
+                    .text_color(p.text)
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        if let Some(dir) = &d_rst {
+                            GitToolsPrefs::default().save(dir);
+                        }
+                        window.refresh();
+                        cx.refresh_windows();
+                    })
+                    .child("Reset to Defaults")
+            })
             .into_any_element(),
+        format_help_card(
+            p,
+            "Git Tools Reference",
+            &[
+                "Context menu: Right-click any folder in a Git repo → 'Git Log / Graph', or any tracked file → 'Git File History'.",
+                "Config: git_tools.json · Max commits 0 = Unlimited (loads full repository history).",
+            ],
+        ),
     ]
 }
 
@@ -3205,7 +4563,61 @@ pub fn batch_hash_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
         .child(toggle("bh-set-up", "Uppercase hex output", cfg.uppercase, |c| c.uppercase = !c.uppercase))
         .child(toggle("bh-set-emp", "Skip empty (0-byte) files", cfg.skip_empty_files, |c| c.skip_empty_files = !c.skip_empty_files))
         .child(toggle("bh-set-rel", "Show relative paths", cfg.show_relative_paths, |c| c.show_relative_paths = !c.show_relative_paths))
-        .child(toggle("bh-set-auto", "Auto-start hashing when tab opens", cfg.auto_start_on_open, |c| c.auto_start_on_open = !c.auto_start_on_open));
+        .child(toggle("bh-set-auto", "Auto-start hashing when tab opens", cfg.auto_start_on_open, |c| c.auto_start_on_open = !c.auto_start_on_open))
+        .child(
+            h_flex()
+                .gap_1p5()
+                .flex_wrap()
+                .items_center()
+                .child(div().text_xs().text_color(p.text_secondary).child("Max file size:"))
+                .children([(0u64, "Unlimited"), (100, "100 MB"), (500, "500 MB"), (1024, "1 GB"), (4096, "4 GB")].into_iter().enumerate().map(|(i, (mb, lbl))| {
+                    let on = cfg.max_file_size_mb == mb;
+                    let dir_c = dir.clone();
+                    div()
+                        .id(("bh-msz", i))
+                        .px_2()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(if on { p.accent } else { p.divider })
+                        .bg(if on { p.selection } else { p.window_bg })
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            if let Some(d) = dir_c.as_deref() {
+                                let mut c = BatchHashConfig::load(d);
+                                c.max_file_size_mb = mb;
+                                c.save(d);
+                            }
+                            window.refresh();
+                            cx.refresh_windows();
+                        })
+                        .child(lbl)
+                }))
+                .child({
+                    let dir_c = dir.clone();
+                    div()
+                        .id("bh-reset")
+                        .px_2p5()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(p.divider)
+                        .bg(p.content_bg)
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            if let Some(d) = dir_c.as_deref() {
+                                BatchHashConfig::default().save(d);
+                            }
+                            window.refresh();
+                            cx.refresh_windows();
+                        })
+                        .child("Reset to Defaults")
+                }),
+        );
 
     vec![
         info_card(
@@ -3214,6 +4626,14 @@ pub fn batch_hash_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             format!("Multi-file & folder hashing in a new tab with Pause/Cancel, verify-by-hash, and CSV/.sha256/.md5/.sfv export.\nStored portably in: {path_note}"),
         ),
         options_card.into_any_element(),
+        format_help_card(
+            p,
+            "Batch Hash Algorithms & Exports",
+            &[
+                "Algorithms: CRC32, MD5, SHA-1, SHA-256, SHA-512, BLAKE3, XXH3.",
+                "Exports: CSV, .sha256, .md5, .sfv · Max file size 0 = Unlimited (default).",
+            ],
+        ),
     ]
 }
 
@@ -3306,7 +4726,31 @@ pub fn time_attrs_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
         .child(toggle("ta-set-inch", "Include hidden items by default", cfg.include_hidden, |c| c.include_hidden = !c.include_hidden))
         .child(toggle("ta-set-fm", "Apply to Modified time by default", cfg.default_apply_modified, |c| c.default_apply_modified = !c.default_apply_modified))
         .child(toggle("ta-set-fc", "Apply to Created time by default", cfg.default_apply_created, |c| c.default_apply_created = !c.default_apply_created))
-        .child(toggle("ta-set-fa", "Apply to Accessed time by default", cfg.default_apply_accessed, |c| c.default_apply_accessed = !c.default_apply_accessed));
+        .child(toggle("ta-set-fa", "Apply to Accessed time by default", cfg.default_apply_accessed, |c| c.default_apply_accessed = !c.default_apply_accessed))
+        .child({
+            let dir_c = dir.clone();
+            div()
+                .id("ta-reset")
+                .mt_1()
+                .px_2p5()
+                .py_1()
+                .w(px(150.))
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(p.divider)
+                .bg(p.window_bg)
+                .text_xs()
+                .text_color(p.text)
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    if let Some(d) = dir_c.as_deref() {
+                        TimeAttrsConfig::default().save(d);
+                    }
+                    window.refresh();
+                    cx.refresh_windows();
+                })
+                .child("Reset to Defaults")
+        });
 
     vec![
         info_card(
@@ -3315,6 +4759,14 @@ pub fn time_attrs_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             format!("Batch set/shift timestamps, copy between Created/Modified/Accessed, read EXIF dates or filenames, and edit R/A/H/S attributes.\nStored portably in: {path_note}"),
         ),
         options_card.into_any_element(),
+        format_help_card(
+            p,
+            "Timestamps & Attributes Reference",
+            &[
+                "Modes: Set Exact, Shift (+/-), Copy Between Fields, From EXIF DateTaken, From Filename.",
+                "Attributes: Read-Only (R), Archive (A), Hidden (H), System (S).",
+            ],
+        ),
     ]
 }
 
@@ -3373,7 +4825,61 @@ pub fn perm_reporter_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
         .child(toggle("pr-set-incf", "Inspect files (for File Owners & File Permissions tabs)", cfg.include_files, |c| c.include_files = !c.include_files))
         .child(toggle("pr-set-noninh", "Only list non-inheriting / differing files in File Permissions", cfg.only_non_inheriting_files, |c| c.only_non_inheriting_files = !c.only_non_inheriting_files))
         .child(toggle("pr-set-hid", "Include hidden files & folders", cfg.include_hidden, |c| c.include_hidden = !c.include_hidden))
-        .child(toggle("pr-set-auto", "Auto-start scanning when tab opens", cfg.auto_start_on_open, |c| c.auto_start_on_open = !c.auto_start_on_open));
+        .child(toggle("pr-set-auto", "Auto-start scanning when tab opens", cfg.auto_start_on_open, |c| c.auto_start_on_open = !c.auto_start_on_open))
+        .child(
+            h_flex()
+                .gap_1p5()
+                .flex_wrap()
+                .items_center()
+                .child(div().text_xs().text_color(p.text_secondary).child("Max scan depth:"))
+                .children([(0u32, "Unlimited"), (2, "2"), (4, "4"), (8, "8"), (16, "16")].into_iter().enumerate().map(|(i, (dp, lbl))| {
+                    let on = cfg.max_depth == dp;
+                    let dir_c = dir.clone();
+                    div()
+                        .id(("pr-md", i))
+                        .px_2()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(if on { p.accent } else { p.divider })
+                        .bg(if on { p.selection } else { p.window_bg })
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            if let Some(d) = dir_c.as_deref() {
+                                let mut c = PermReporterConfig::load(d);
+                                c.max_depth = dp;
+                                c.save(d);
+                            }
+                            window.refresh();
+                            cx.refresh_windows();
+                        })
+                        .child(lbl)
+                }))
+                .child({
+                    let dir_c = dir.clone();
+                    div()
+                        .id("pr-reset")
+                        .px_2p5()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(p.divider)
+                        .bg(p.content_bg)
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            if let Some(d) = dir_c.as_deref() {
+                                PermReporterConfig::default().save(d);
+                            }
+                            window.refresh();
+                            cx.refresh_windows();
+                        })
+                        .child("Reset to Defaults")
+                }),
+        );
 
     vec![
         info_card(
@@ -3382,6 +4888,14 @@ pub fn perm_reporter_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             format!("NTFS ACL & Owner reporter with Folder Tree, Folder Permissions, File Permissions, File Owners, Share Permissions, and CSV export.\nStored portably in: {path_note}"),
         ),
         options_card.into_any_element(),
+        format_help_card(
+            p,
+            "Permissions Reporter Reference",
+            &[
+                "Views: Folder Tree, Folder Permissions, File Permissions, File Owners, Network Shares.",
+                "Max depth 0 = Unlimited (scans full subtree by default).",
+            ],
+        ),
     ]
 }
 
@@ -3444,7 +4958,61 @@ pub fn folder_monitor_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
         .child(toggle("fm-set-cr", "Created events", cfg.watch_create, |c| c.watch_create = !c.watch_create))
         .child(toggle("fm-set-mo", "Modified events", cfg.watch_modify, |c| c.watch_modify = !c.watch_modify))
         .child(toggle("fm-set-rm", "Removed events", cfg.watch_remove, |c| c.watch_remove = !c.watch_remove))
-        .child(toggle("fm-set-rn", "Renamed events", cfg.watch_rename, |c| c.watch_rename = !c.watch_rename));
+        .child(toggle("fm-set-rn", "Renamed events", cfg.watch_rename, |c| c.watch_rename = !c.watch_rename))
+        .child(
+            h_flex()
+                .gap_1p5()
+                .flex_wrap()
+                .items_center()
+                .child(div().text_xs().text_color(p.text_secondary).child("Max buffered events:"))
+                .children([(0usize, "Unlimited"), (1000, "1,000"), (5000, "5,000"), (10_000, "10,000"), (25_000, "25,000")].into_iter().enumerate().map(|(i, (ev, lbl))| {
+                    let on = cfg.max_events == ev;
+                    let dir_c = dir.clone();
+                    div()
+                        .id(("fm-mev", i))
+                        .px_2()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(if on { p.accent } else { p.divider })
+                        .bg(if on { p.selection } else { p.window_bg })
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            if let Some(d) = dir_c.as_deref() {
+                                let mut c = FolderMonitorConfig::load(d);
+                                c.max_events = ev;
+                                c.save(d);
+                            }
+                            window.refresh();
+                            cx.refresh_windows();
+                        })
+                        .child(lbl)
+                }))
+                .child({
+                    let dir_c = dir.clone();
+                    div()
+                        .id("fm-reset")
+                        .px_2p5()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(p.divider)
+                        .bg(p.content_bg)
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            if let Some(d) = dir_c.as_deref() {
+                                FolderMonitorConfig::default().save(d);
+                            }
+                            window.refresh();
+                            cx.refresh_windows();
+                        })
+                        .child("Reset to Defaults")
+                }),
+        );
 
     vec![
         info_card(
@@ -3453,6 +5021,14 @@ pub fn folder_monitor_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             format!("Live file-system watcher with event filters, multi-folder watch list, Start/Stop, and CSV export.\nStored portably in: {path_note}"),
         ),
         options_card.into_any_element(),
+        format_help_card(
+            p,
+            "Folder Monitor Reference",
+            &[
+                "Events: Created, Modified, Removed, Renamed · Multi-folder watch list supported.",
+                "Max buffered events 0 = Unlimited (default).",
+            ],
+        ),
     ]
 }
 
@@ -3609,7 +5185,90 @@ pub fn report_export_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
         .child(toggle("re-set-prm", "Include Permissions (ACL & Owner) section / sheet", cfg.include_permissions, |c| c.include_permissions = !c.include_permissions))
         .child(toggle("re-set-saf", "Include Safety column", cfg.include_safety_col, |c| c.include_safety_col = !c.include_safety_col))
         .child(toggle("re-set-all", "Include Allocated Size column", cfg.include_allocated_col, |c| c.include_allocated_col = !c.include_allocated_col))
-        .child(toggle("re-set-ts", "Include generation timestamp", cfg.include_timestamps, |c| c.include_timestamps = !c.include_timestamps));
+        .child(toggle("re-set-ts", "Include generation timestamp", cfg.include_timestamps, |c| c.include_timestamps = !c.include_timestamps))
+        .child(
+            h_flex()
+                .gap_1p5()
+                .flex_wrap()
+                .items_center()
+                .child(div().text_xs().text_color(p.text_secondary).child("Max exported rows:"))
+                .children([(0usize, "Unlimited"), (500, "500"), (1000, "1,000"), (5000, "5,000"), (10_000, "10,000")].into_iter().enumerate().map(|(i, (mr, lbl))| {
+                    let on = cfg.max_rows == mr;
+                    let dir_c = dir.clone();
+                    div()
+                        .id(("re-mr", i))
+                        .px_2()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(if on { p.accent } else { p.divider })
+                        .bg(if on { p.selection } else { p.window_bg })
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            if let Some(d) = dir_c.as_deref() {
+                                let mut c = ReportExportConfig::load(d);
+                                c.max_rows = mr;
+                                c.save(d);
+                            }
+                            window.refresh();
+                            cx.refresh_windows();
+                        })
+                        .child(lbl)
+                })),
+        )
+        .child(div().text_xs().text_color(p.text_secondary).child(format!("Title: \"{}\" · Subdir: \"{}\"", cfg.report_title, cfg.output_subdir)))
+        .child(
+            h_flex()
+                .gap_2()
+                .child({
+                    let dir_c = dir.clone();
+                    div()
+                        .id("re-edit-json")
+                        .px_2p5()
+                        .py_1()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(p.divider)
+                        .bg(p.window_bg)
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .on_click(move |_, _, _| {
+                            if let Some(d) = dir_c.as_deref() {
+                                let p = d.join("report_export.json");
+                                if !p.exists() {
+                                    ReportExportConfig::default().save(d);
+                                }
+                                let _ = std::process::Command::new("notepad.exe").arg(p).spawn();
+                            }
+                        })
+                        .child("Edit Title / Subdir (JSON)…")
+                })
+                .child({
+                    let dir_c = dir.clone();
+                    div()
+                        .id("re-reset")
+                        .px_2p5()
+                        .py_1()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(p.divider)
+                        .bg(p.content_bg)
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            if let Some(d) = dir_c.as_deref() {
+                                ReportExportConfig::default().save(d);
+                            }
+                            window.refresh();
+                            cx.refresh_windows();
+                        })
+                        .child("Reset to Defaults")
+                }),
+        );
 
     vec![
         info_card(
@@ -3618,6 +5277,14 @@ pub fn report_export_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             format!("Configure Disk Analyze report exports (CSV, XLSX, HTML templates, and PDF) including optional NTFS Permissions and Space Analysis sections.\nStored portably in: {path_note}"),
         ),
         options_card.into_any_element(),
+        format_help_card(
+            p,
+            "Report Export Formats & Limits",
+            &[
+                "Formats: CSV, XLSX (SpreadsheetML XML), HTML (ModernDark / ClassicLight / MinimalPrint), PDF, JSON, Markdown.",
+                "Max exported rows 0 = Unlimited (default).",
+            ],
+        ),
     ]
 }
 
@@ -3742,7 +5409,61 @@ pub fn file_organizer_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
         .child(div().pt_2().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("AI Provider (Local LLM / API)"))
         .child(providers)
         .child(div().text_xs().text_color(p.text_secondary).child(format!("Endpoint: {}", cfg.ai_endpoint)))
-        .child(div().text_xs().text_color(p.text_secondary).child(format!("Model: {} (edit endpoint / model / API key directly in smart_organizer.json)", cfg.ai_model)));
+        .child(div().text_xs().text_color(p.text_secondary).child(format!(
+            "Model: {} · API key: {}",
+            cfg.ai_model,
+            if cfg.ai_api_key.is_empty() { "<none>" } else { "configured (masked)" }
+        )))
+        .child(
+            h_flex()
+                .gap_2()
+                .child({
+                    let dir_c = dir.clone();
+                    div()
+                        .id("so-edit-json")
+                        .px_2p5()
+                        .py_1()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(p.divider)
+                        .bg(p.window_bg)
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .on_click(move |_, _, _| {
+                            if let Some(d) = dir_c.as_deref() {
+                                let p = d.join("smart_organizer.json");
+                                if !p.exists() {
+                                    SmartOrganizerConfig::default().save(d);
+                                }
+                                let _ = std::process::Command::new("notepad.exe").arg(p).spawn();
+                            }
+                        })
+                        .child("Edit Endpoint / Model / Key (JSON)…")
+                })
+                .child({
+                    let dir_c = dir.clone();
+                    div()
+                        .id("so-reset")
+                        .px_2p5()
+                        .py_1()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(p.divider)
+                        .bg(p.content_bg)
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            if let Some(d) = dir_c.as_deref() {
+                                SmartOrganizerConfig::default().save(d);
+                            }
+                            window.refresh();
+                            cx.refresh_windows();
+                        })
+                        .child("Reset to Defaults")
+                }),
+        );
 
     vec![
         info_card(
@@ -3751,6 +5472,14 @@ pub fn file_organizer_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             format!("4-step organizer (Scan → Analyze → Review → Apply) with Tree View, Extension/Binary/Filename/Content-Aware/AI modes.\nStored portably in: {path_note}"),
         ),
         options_card.into_any_element(),
+        format_help_card(
+            p,
+            "File Organizer Modes & AI Providers",
+            &[
+                "Modes: Extension, Binary Header, Filename Pattern, Content-Aware, AI Categorization.",
+                "AI Providers: Ollama (local), OpenAI-compatible endpoint, or Custom URL/key in smart_organizer.json.",
+            ],
+        ),
     ]
 }
 
@@ -3876,7 +5605,61 @@ pub fn split_combine_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
         .child(div().pt_2().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Options"))
         .child(toggle("sc-set-rmp", "Remove prefix when combining files", cfg.remove_prefix_on_combine, |c| c.remove_prefix_on_combine = !c.remove_prefix_on_combine))
         .child(toggle("sc-set-dels", "Delete source file after split", cfg.delete_source_after_split, |c| c.delete_source_after_split = !c.delete_source_after_split))
-        .child(toggle("sc-set-delp", "Delete part files after combine", cfg.delete_parts_after_combine, |c| c.delete_parts_after_combine = !c.delete_parts_after_combine));
+        .child(toggle("sc-set-delp", "Delete part files after combine", cfg.delete_parts_after_combine, |c| c.delete_parts_after_combine = !c.delete_parts_after_combine))
+        .child(
+            h_flex()
+                .gap_1p5()
+                .flex_wrap()
+                .items_center()
+                .child(div().text_xs().text_color(p.text_secondary).child("Zero-pad part digits:"))
+                .children([2usize, 3, 4, 5, 6].into_iter().enumerate().map(|(i, pad)| {
+                    let on = cfg.zero_pad_digits == pad;
+                    let dir_c = dir.clone();
+                    div()
+                        .id(("sc-pad", i))
+                        .px_2()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(if on { p.accent } else { p.divider })
+                        .bg(if on { p.selection } else { p.window_bg })
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            if let Some(d) = dir_c.as_deref() {
+                                let mut c = SplitCombineConfig::load(d);
+                                c.zero_pad_digits = pad;
+                                c.save(d);
+                            }
+                            window.refresh();
+                            cx.refresh_windows();
+                        })
+                        .child(format!("{pad} digits"))
+                }))
+                .child({
+                    let dir_c = dir.clone();
+                    div()
+                        .id("sc-reset")
+                        .px_2p5()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(p.divider)
+                        .bg(p.content_bg)
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            if let Some(d) = dir_c.as_deref() {
+                                SplitCombineConfig::default().save(d);
+                            }
+                            window.refresh();
+                            cx.refresh_windows();
+                        })
+                        .child("Reset to Defaults")
+                }),
+        );
 
     vec![
         info_card(
@@ -3885,6 +5668,14 @@ pub fn split_combine_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             format!("Stream-split large files with an optional prefix and recombine parts while automatically removing the prefix.\nStored portably in: {path_note}"),
         ),
         options_card.into_any_element(),
+        format_help_card(
+            p,
+            "Split & Combine Naming Reference",
+            &[
+                "Split naming: <prefix><filename>.part001 (zero-pad digits configurable 2–6).",
+                "Combine: Automatically strips configured prefix when restoring original filename.",
+            ],
+        ),
     ]
 }
 
@@ -3939,17 +5730,229 @@ pub fn ntfs_tools_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
         .border_1()
         .border_color(p.divider)
         .bg(p.pressed)
-        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("ADS & Streams Options"))
+        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("ADS, Fragmentation & Bad Sectors Options"))
         .child(toggle("nt-set-rec", "Scan subfolders recursively for ADS streams", cfg.recursive_streams, |c| c.recursive_streams = !c.recursive_streams))
-        .child(toggle("nt-set-nd", "Hide default ::$DATA stream (show alternate streams only)", cfg.only_non_default_streams, |c| c.only_non_default_streams = !c.only_non_default_streams));
+        .child(toggle("nt-set-nd", "Hide default ::$DATA stream (show alternate streams only)", cfg.only_non_default_streams, |c| c.only_non_default_streams = !c.only_non_default_streams))
+        .child(toggle("nt-set-frec", "Scan subfolders recursively for Fragmentation & Bad Sectors", cfg.frag_recursive, |c| c.frag_recursive = !c.frag_recursive))
+        .child(toggle("nt-set-fflt", "Default to Only Fragmented files in Fragmentation tab", cfg.frag_only_fragmented, |c| c.frag_only_fragmented = !c.frag_only_fragmented))
+        .child(toggle("nt-set-bflt", "Default to Only Bad Sectors in Bad Sectors tab", cfg.bad_only_errors, |c| c.bad_only_errors = !c.bad_only_errors))
+        .child(
+            h_flex()
+                .gap_1p5()
+                .items_center()
+                .child(div().text_xs().text_color(p.text_secondary).child("Bad Sector read chunk:"))
+                .children([64u32, 256, 1024].into_iter().map(|kb| {
+                    let on = cfg.bad_sector_chunk_kb == kb;
+                    let dir_c = dir.clone();
+                    div()
+                        .id(match kb { 64 => "nt-ck-64", 256 => "nt-ck-256", _ => "nt-ck-1m" })
+                        .px_2()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(if on { p.accent } else { p.divider })
+                        .bg(if on { p.selection } else { p.window_bg })
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            if let Some(d) = dir_c.as_deref() {
+                                let mut c = NtfsToolsConfig::load(d);
+                                c.bad_sector_chunk_kb = kb;
+                                c.save(d);
+                            }
+                            window.refresh();
+                            cx.refresh_windows();
+                        })
+                        .child(if kb == 1024 { "1 MB".into() } else { format!("{kb} KB") })
+                })),
+        )
+        .child(
+            h_flex()
+                .gap_1p5()
+                .flex_wrap()
+                .items_center()
+                .child(div().text_xs().text_color(p.text_secondary).child("Bad Sector max files:"))
+                .children([
+                    (0usize, "Unlimited"),
+                    (500, "500"),
+                    (1000, "1,000"),
+                    (5000, "5,000"),
+                    (10_000, "10,000"),
+                    (50_000, "50,000"),
+                ].into_iter().enumerate().map(|(idx, (lim, lbl))| {
+                    let on = cfg.bad_sector_max_files == lim;
+                    let dir_c = dir.clone();
+                    div()
+                        .id(("nt-bmax", idx))
+                        .px_2()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(if on { p.accent } else { p.divider })
+                        .bg(if on { p.selection } else { p.window_bg })
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            if let Some(d) = dir_c.as_deref() {
+                                let mut c = NtfsToolsConfig::load(d);
+                                c.bad_sector_max_files = lim;
+                                c.save(d);
+                            }
+                            window.refresh();
+                            cx.refresh_windows();
+                        })
+                        .child(lbl)
+                })),
+        )
+        .child(
+            h_flex()
+                .gap_1p5()
+                .flex_wrap()
+                .items_center()
+                .child(div().text_xs().text_color(p.text_secondary).child("Fragmentation max files:"))
+                .children([
+                    (0usize, "Unlimited"),
+                    (1000, "1,000"),
+                    (2000, "2,000"),
+                    (10_000, "10,000"),
+                    (50_000, "50,000"),
+                ].into_iter().enumerate().map(|(idx, (lim, lbl))| {
+                    let on = cfg.frag_max_files == lim;
+                    let dir_c = dir.clone();
+                    div()
+                        .id(("nt-fmax", idx))
+                        .px_2()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(if on { p.accent } else { p.divider })
+                        .bg(if on { p.selection } else { p.window_bg })
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            if let Some(d) = dir_c.as_deref() {
+                                let mut c = NtfsToolsConfig::load(d);
+                                c.frag_max_files = lim;
+                                c.save(d);
+                            }
+                            window.refresh();
+                            cx.refresh_windows();
+                        })
+                        .child(lbl)
+                })),
+        )
+        .child(
+            h_flex()
+                .gap_1p5()
+                .flex_wrap()
+                .items_center()
+                .child(div().text_xs().text_color(p.text_secondary).child("ADS Streams max files:"))
+                .children([
+                    (0usize, "Unlimited"),
+                    (500, "500"),
+                    (1000, "1,000"),
+                    (5000, "5,000"),
+                    (10_000, "10,000"),
+                ].into_iter().enumerate().map(|(idx, (lim, lbl))| {
+                    let on = cfg.max_stream_files == lim;
+                    let dir_c = dir.clone();
+                    div()
+                        .id(("nt-smax", idx))
+                        .px_2()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(if on { p.accent } else { p.divider })
+                        .bg(if on { p.selection } else { p.window_bg })
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            if let Some(d) = dir_c.as_deref() {
+                                let mut c = NtfsToolsConfig::load(d);
+                                c.max_stream_files = lim;
+                                c.save(d);
+                            }
+                            window.refresh();
+                            cx.refresh_windows();
+                        })
+                        .child(lbl)
+                }))
+                .child(div().text_xs().text_color(p.text_secondary).child("USN max entries:"))
+                .children([
+                    (0usize, "Unlimited"),
+                    (200, "200"),
+                    (500, "500"),
+                    (1000, "1,000"),
+                    (5000, "5,000"),
+                ].into_iter().enumerate().map(|(idx, (lim, lbl))| {
+                    let on = cfg.usn_max_entries == lim;
+                    let dir_c = dir.clone();
+                    div()
+                        .id(("nt-umax", idx))
+                        .px_2()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(if on { p.accent } else { p.divider })
+                        .bg(if on { p.selection } else { p.window_bg })
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            if let Some(d) = dir_c.as_deref() {
+                                let mut c = NtfsToolsConfig::load(d);
+                                c.usn_max_entries = lim;
+                                c.save(d);
+                            }
+                            window.refresh();
+                            cx.refresh_windows();
+                        })
+                        .child(lbl)
+                }))
+                .child({
+                    let dir_c = dir.clone();
+                    div()
+                        .id("nt-reset")
+                        .px_2p5()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(p.divider)
+                        .bg(p.content_bg)
+                        .text_xs()
+                        .text_color(p.text)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            if let Some(d) = dir_c.as_deref() {
+                                NtfsToolsConfig::default().save(d);
+                            }
+                            window.refresh();
+                            cx.refresh_windows();
+                        })
+                        .child("Reset to Defaults")
+                }),
+        );
 
     vec![
         info_card(
             p,
             "NTFS Tools (Tier 1)",
-            format!("Read-only Alternate Data Streams & Zone.Identifier inspector (+ Unblock), USN Change Journal viewer, and NTFS Volume Info.\nStored portably in: {path_note}"),
+            format!("Alternate Data Streams & Zone.ID (+ Unblock), USN Change Journal, Volume Info, File Fragmentation (LCN/Sector ranges), and non-admin Bad Sector read verification.\nStored portably in: {path_note}"),
         ),
         options_card.into_any_element(),
+        format_help_card(
+            p,
+            "NTFS Tools Format & Scope Reference",
+            &[
+                "Fragmentation: Uses FSCTL_GET_RETRIEVAL_POINTERS on the selected folder/files only (no admin required).",
+                "Bad Sectors: Sequential read-verify on selected folder/files; maps I/O & CRC errors to logical sectors.",
+                "Exports: CSV exports save to the selected folder (ntfs_streams.csv, ntfs_usn_journal.csv, ntfs_fragmentation.csv, ntfs_bad_sectors.csv).",
+            ],
+        ),
     ]
 }
 
@@ -4022,6 +6025,64 @@ pub fn glint_suite_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
     vec![
         card("Time Machine (VSS + USN)", "Stored in config\\time_machine.json")
             .child(chk_row("gs-tm-usn", "Show recent USN Journal events alongside snapshots", tm.show_usn_events, Box::new(|d| { let mut c = TimeMachineConfig::load(d); c.show_usn_events = !c.show_usn_events; c.save(d); })))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Max snapshots:"))
+                    .children([(0usize, "Unlimited"), (10, "10"), (20, "20"), (50, "50")].into_iter().enumerate().map(|(i, (ms, lbl))| {
+                        let on = tm.max_snapshots == ms;
+                        let dir_c = dir.clone();
+                        div()
+                            .id(("gs-tm-ms", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.window_bg })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(d) = dir_c.as_deref() {
+                                    let mut c = TimeMachineConfig::load(d);
+                                    c.max_snapshots = ms;
+                                    c.save(d);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(lbl)
+                    }))
+                    .child(div().text_xs().text_color(p.text_secondary).child("Restore suffix:"))
+                    .children([".restored", ".bak", ".vss"].into_iter().enumerate().map(|(i, sfx)| {
+                        let on = tm.restore_suffix == sfx;
+                        let dir_c = dir.clone();
+                        div()
+                            .id(("gs-tm-sfx", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.window_bg })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(d) = dir_c.as_deref() {
+                                    let mut c = TimeMachineConfig::load(d);
+                                    c.restore_suffix = sfx.into();
+                                    c.save(d);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(sfx)
+                    })),
+            )
             .into_any_element(),
         card("Folder Compare & Sync", "Stored in config\\folder_sync.json")
             .child(sync_pills)
@@ -4032,16 +6093,145 @@ pub fn glint_suite_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             .child(color_pills)
             .child(chk_row("gs-da-lv", "Live treemap redraw while scanning", da.live_treemap_updates, Box::new(|d| { let mut c = DiskAnalyzeUiConfig::load(d); c.live_treemap_updates = !c.live_treemap_updates; c.save(d); })))
             .child(chk_row("gs-da-hv", "Show rich hover-card inspector on treemap blocks", da.show_hover_card, Box::new(|d| { let mut c = DiskAnalyzeUiConfig::load(d); c.show_hover_card = !c.show_hover_card; c.save(d); })))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Treemap min file size:"))
+                    .children([(0u64, "All (0 MB)"), (1, "1 MB"), (10, "10 MB"), (50, "50 MB"), (100, "100 MB")].into_iter().enumerate().map(|(i, (mb, lbl))| {
+                        let on = da.min_size_mb == mb;
+                        let dir_c = dir.clone();
+                        div()
+                            .id(("gs-da-msz", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.window_bg })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(d) = dir_c.as_deref() {
+                                    let mut c = DiskAnalyzeUiConfig::load(d);
+                                    c.min_size_mb = mb;
+                                    c.save(d);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(lbl)
+                    })),
+            )
             .into_any_element(),
         card("Hex Viewer, Timeline & Quick Triage", "Stored in config\\forensics_tools.json")
-            .child(div().text_xs().text_color(p.text_secondary).child(format!("Hex bytes/row: {} · Min string length: {}", fc.hex_bytes_per_row, fc.triage_min_string_len)))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Hex bytes/row:"))
+                    .children([8usize, 16, 32].into_iter().enumerate().map(|(i, b)| {
+                        let on = fc.hex_bytes_per_row == b;
+                        let dir_c = dir.clone();
+                        div()
+                            .id(("gs-fc-hbr", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.window_bg })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(d) = dir_c.as_deref() {
+                                    let mut c = ForensicsConfig::load(d);
+                                    c.hex_bytes_per_row = b;
+                                    c.save(d);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(format!("{b} B"))
+                    }))
+                    .child(div().text_xs().text_color(p.text_secondary).child("Min string len:"))
+                    .children([4usize, 5, 6, 8].into_iter().enumerate().map(|(i, sl)| {
+                        let on = fc.triage_min_string_len == sl;
+                        let dir_c = dir.clone();
+                        div()
+                            .id(("gs-fc-msl", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.window_bg })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(d) = dir_c.as_deref() {
+                                    let mut c = ForensicsConfig::load(d);
+                                    c.triage_min_string_len = sl;
+                                    c.save(d);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(format!("{sl}"))
+                    })),
+            )
+            .child(div().text_xs().text_color(p.text_secondary).child(format!(
+                "Default YARA rule: {}",
+                if fc.yara_default_rule.is_empty() { "<none>" } else { &fc.yara_default_rule }
+            )))
             .child(chk_row("gs-fc-usn", "Include USN Journal events in Timeline", fc.timeline_include_usn, Box::new(|d| { let mut c = ForensicsConfig::load(d); c.timeline_include_usn = !c.timeline_include_usn; c.save(d); })))
             .into_any_element(),
         card("File Locker / Process Unlocker", "Stored in config\\file_locker.json")
             .child(chk_row("gs-fl-cf", "Confirm before ending a locking process", fl.confirm_end_process, Box::new(|d| { let mut c = FileLockerConfig::load(d); c.confirm_end_process = !c.confirm_end_process; c.save(d); })))
             .child(chk_row("gs-fl-sy", "Show system processes in lock list", fl.show_system_processes, Box::new(|d| { let mut c = FileLockerConfig::load(d); c.show_system_processes = !c.show_system_processes; c.save(d); })))
             .child(chk_row("gs-fl-rb", "Allow Schedule Delete on Reboot option", fl.allow_delete_on_reboot, Box::new(|d| { let mut c = FileLockerConfig::load(d); c.allow_delete_on_reboot = !c.allow_delete_on_reboot; c.save(d); })))
+            .child({
+                let dir_c = dir.clone();
+                div()
+                    .id("gs-reset-all")
+                    .mt_1()
+                    .px_2p5()
+                    .py_1()
+                    .w(px(175.))
+                    .rounded(theme::RADIUS_SM)
+                    .border_1()
+                    .border_color(p.divider)
+                    .bg(p.window_bg)
+                    .text_xs()
+                    .text_color(p.text)
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        if let Some(d) = dir_c.as_deref() {
+                            TimeMachineConfig::default().save(d);
+                            FolderSyncConfig::default().save(d);
+                            DiskAnalyzeUiConfig::default().save(d);
+                            ForensicsConfig::default().save(d);
+                            FileLockerConfig::default().save(d);
+                        }
+                        window.refresh();
+                        cx.refresh_windows();
+                    })
+                    .child("Reset All Suite Defaults")
+            })
             .into_any_element(),
+        format_help_card(
+            p,
+            "Time Machine, Forensics & Locker Reference",
+            &[
+                "Time Machine: VSS Shadow Copies + USN Journal correlation (max snapshots 0 = Unlimited).",
+                "Forensics: Hex Viewer, Timeline, Quick Triage, and optional YARA rule matching (forensics_tools.json).",
+            ],
+        ),
     ]
 }
 
@@ -4112,7 +6302,65 @@ pub(crate) fn doc_search_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             .child(div().text_xs().text_color(p.text_tertiary).child("Portable config stored in config\\document_search.json"))
             .child(toggle("ds-en", "Enable Document search mode in Advanced Search", cfg.enabled, Box::new(|c| c.enabled = !c.enabled)))
             .child(toggle("ds-cloud", "Skip cloud-only placeholders (OneDrive / Dropbox)", cfg.skip_cloud_placeholders, Box::new(|c| c.skip_cloud_placeholders = !c.skip_cloud_placeholders)))
-            .child(div().text_xs().text_color(p.text_secondary).child(format!("Max file size: {} MB · Snippet length: {} chars", cfg.max_file_size_mb, cfg.max_snippet_chars)))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Max file size:"))
+                    .children([(0u64, "Unlimited"), (10, "10 MB"), (25, "25 MB"), (100, "100 MB"), (500, "500 MB")].into_iter().enumerate().map(|(i, (mb, lbl))| {
+                        let on = cfg.max_file_size_mb == mb;
+                        div()
+                            .id(("ds-msz", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.pressed })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                let mut c = load_doc_search_config();
+                                c.max_file_size_mb = mb;
+                                save_doc_search_config(&c);
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(lbl)
+                    })),
+            )
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Snippet length:"))
+                    .children([100usize, 180, 300, 500].into_iter().enumerate().map(|(i, ch)| {
+                        let on = cfg.max_snippet_chars == ch;
+                        div()
+                            .id(("ds-snp", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.pressed })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                let mut c = load_doc_search_config();
+                                c.max_snippet_chars = ch;
+                                save_doc_search_config(&c);
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(format!("{ch} chars"))
+                    })),
+            )
+            .child(div().text_xs().text_color(p.text_secondary).child(format!("Excluded folders: {}", cfg.excluded_dirs)))
             .into_any_element(),
         v_flex()
             .p_3()
@@ -4138,14 +6386,97 @@ pub(crate) fn doc_search_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
             .bg(p.card_bg)
             .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).child("OCR & Helper Status"))
             .child(toggle("ds-ocr", "Enable screenshot / scanned image OCR (requires tesseract.exe)", cfg.ocr_enabled, Box::new(|c| c.ocr_enabled = !c.ocr_enabled)))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("OCR Language:"))
+                    .children(["eng", "eng+jpn", "eng+chi_sim", "eng+deu", "eng+fra"].into_iter().enumerate().map(|(i, lang)| {
+                        let on = cfg.ocr_lang == lang;
+                        div()
+                            .id(("ds-lang", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.pressed })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                let mut c = load_doc_search_config();
+                                c.ocr_lang = lang.into();
+                                save_doc_search_config(&c);
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(lang)
+                    })),
+            )
             .child(div().text_xs().text_color(p.text_secondary).child(format!(
                 "pdftotext.exe: {} · tesseract.exe: {} (lang: {})",
                 if pdf_tool { "Detected" } else { "Not installed" },
                 if ocr_tool { "Detected" } else { "Not installed" },
                 cfg.ocr_lang
             )))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("ds-edit-json")
+                            .px_2p5()
+                            .py_1()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.pressed)
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(|_, _, _| {
+                                if let Some(d) = crate::settings::app_dir() {
+                                    let p = d.join("document_search.json");
+                                    if !p.exists() {
+                                        save_doc_search_config(&rf_core::folderanalyze::doc_search::DocSearchConfig::default());
+                                    }
+                                    let _ = std::process::Command::new("notepad.exe").arg(p).spawn();
+                                }
+                            })
+                            .child("Edit document_search.json…"),
+                    )
+                    .child(
+                        div()
+                            .id("ds-reset")
+                            .px_2p5()
+                            .py_1()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.pressed)
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(|_, window, cx| {
+                                save_doc_search_config(&rf_core::folderanalyze::doc_search::DocSearchConfig::default());
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child("Reset to Defaults"),
+                    ),
+            )
             .child(div().text_xs().text_color(p.text_tertiary).child("Place optional binaries inside <exe_dir>\\tools\\ (see Settings › Extra Feature › Additional Tools)."))
             .into_any_element(),
+        format_help_card(
+            p,
+            "Document Search & OCR Reference",
+            &[
+                "Query syntax: \"exact phrase\" keyword !exclude · Supports PDF, DOCX/XLSX/PPTX, ODT/ODS/ODP, EPUB, TXT/MD/HTML, Code.",
+                "Limits: 0 MB = Unlimited file size (default). Excluded folders are semicolon-separated in document_search.json.",
+            ],
+        ),
     ]
 }
 
@@ -4191,7 +6522,7 @@ pub(crate) fn disk_usage_options_cards(p: &Palette, for_report_page: bool) -> Ve
                         window.refresh();
                         cx.refresh_windows();
                     })
-                    .child(val.to_string()),
+                    .child(if val == 0 { "Unlimited".into() } else { val.to_string() }),
             );
         }
         row
@@ -4292,13 +6623,13 @@ pub(crate) fn disk_usage_options_cards(p: &Palette, for_report_page: bool) -> Ve
 
     let report_limits_card = card("Report Limits (config\\disk_usage.json)")
         .child(div().text_xs().text_color(p.text_secondary).child("Max entries (rows) shown per report:"))
-        .child(usize_pills("du-opt-rr", &[50, 100, 250, 500, 1000, 5000], cfg.report_max_rows, Box::new(|c, v| c.report_max_rows = v)))
+        .child(usize_pills("du-opt-rr", &[0, 50, 100, 250, 500, 1000, 5000], cfg.report_max_rows, Box::new(|c, v| c.report_max_rows = v)))
         .child(div().text_xs().text_color(p.text_secondary).child("Max files scanned per report:"))
-        .child(usize_pills("du-opt-rf", &[10_000, 40_000, 100_000, 250_000, 500_000], cfg.report_max_files, Box::new(|c, v| c.report_max_files = v)))
+        .child(usize_pills("du-opt-rf", &[0, 10_000, 40_000, 100_000, 250_000, 500_000], cfg.report_max_files, Box::new(|c, v| c.report_max_files = v)))
         .child(div().text_xs().text_color(p.text_secondary).child("Owner Files report sample limit:"))
-        .child(usize_pills("du-opt-ow", &[500, 2_000, 5_000, 20_000], cfg.owner_sample_limit, Box::new(|c, v| c.owner_sample_limit = v)))
+        .child(usize_pills("du-opt-ow", &[0, 500, 2_000, 5_000, 20_000], cfg.owner_sample_limit, Box::new(|c, v| c.owner_sample_limit = v)))
         .child(div().text_xs().text_color(p.text_secondary).child("Hidden Files report scan limit:"))
-        .child(usize_pills("du-opt-hd", &[500, 1_000, 5_000, 20_000], cfg.hidden_scan_limit, Box::new(|c, v| c.hidden_scan_limit = v)))
+        .child(usize_pills("du-opt-hd", &[0, 500, 1_000, 5_000, 20_000], cfg.hidden_scan_limit, Box::new(|c, v| c.hidden_scan_limit = v)))
         .into_any_element();
 
     let output_dir_card = card("Report Output Directory")
@@ -4384,9 +6715,9 @@ pub(crate) fn disk_usage_options_cards(p: &Palette, for_report_page: bool) -> Ve
     vec![
         card("List, Tree & Graph Limits")
             .child(div().text_xs().text_color(p.text_secondary).child("Details list max items:"))
-            .child(usize_pills("du-opt-lm", &[200, 400, 1_000, 2_000, 5_000], cfg.list_max_items, Box::new(|c, v| c.list_max_items = v)))
+            .child(usize_pills("du-opt-lm", &[0, 200, 400, 1_000, 2_000, 5_000], cfg.list_max_items, Box::new(|c, v| c.list_max_items = v)))
             .child(div().text_xs().text_color(p.text_secondary).child("Tree view max rows:"))
-            .child(usize_pills("du-opt-tm", &[500, 1_000, 2_500, 5_000, 10_000], cfg.tree_max_rows, Box::new(|c, v| c.tree_max_rows = v)))
+            .child(usize_pills("du-opt-tm", &[0, 500, 1_000, 2_500, 5_000, 10_000], cfg.tree_max_rows, Box::new(|c, v| c.tree_max_rows = v)))
             .child(div().text_xs().text_color(p.text_secondary).child("Bar Graph top items:"))
             .child(usize_pills("du-opt-bm", &[20, 40, 80, 150], cfg.bar_max_items, Box::new(|c, v| c.bar_max_items = v)))
             .child(div().text_xs().text_color(p.text_secondary).child("Classic Pie top slices:"))
@@ -4423,5 +6754,1338 @@ pub(crate) fn disk_usage_options_cards(p: &Palette, for_report_page: bool) -> Ve
                     .child("Reset Defaults"),
             )
             .into_any_element(),
+    ]
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct FileTypeGroup {
+    pub name: String,
+    pub extensions: String,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+impl FileTypeGroup {
+    pub fn defaults() -> Vec<Self> {
+        vec![
+            Self { name: "Text files".into(), extensions: "txt;log;md;ini;cfg;conf;csv;tsv".into(), is_default: true },
+            Self { name: "Image files".into(), extensions: "png;jpg;jpeg;gif;bmp;webp;avif;jxl;tif;tiff;ico;svg".into(), is_default: true },
+            Self { name: "Photo files".into(), extensions: "jpg;jpeg;raw;cr2;nef;arw;dng;heic;heif".into(), is_default: true },
+            Self { name: "Audio files".into(), extensions: "mp3;flac;wav;ogg;opus;m4a;aac;wma".into(), is_default: true },
+            Self { name: "Video files".into(), extensions: "mp4;mkv;avi;mov;wmv;webm;flv;m4v".into(), is_default: true },
+            Self { name: "Media files".into(), extensions: "png;jpg;jpeg;webp;mp3;flac;wav;mp4;mkv;avi;mov;webm".into(), is_default: true },
+            Self { name: "Font files".into(), extensions: "ttf;otf;ttc;woff;woff2".into(), is_default: true },
+            Self { name: "Archive files".into(), extensions: "zip;rar;7z;tar;gz;bz2;xz;cbz;cbr;cb7".into(), is_default: true },
+            Self { name: "Document files".into(), extensions: "pdf;doc;docx;xls;xlsx;ppt;pptx;odt;ods;odp;epub;fb2;rtf".into(), is_default: true },
+            Self { name: "Code files".into(), extensions: "rs;py;js;ts;tsx;jsx;c;cpp;h;hpp;cs;go;java;json;toml;yaml;yml;xml;html;css;sql;sh;ps1".into(), is_default: true },
+        ]
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SearchProfile {
+    pub name: String,
+    /// Category: "Standard" | "Query" | "Document" | "Image"
+    pub category: String,
+    pub payload_json: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct AdvSearchPrefs {
+    pub default_mode: String, // "standard" | "query" | "document" | "image"
+    pub max_results: usize,
+    pub auto_collapse_on_search: bool,
+    pub include_hidden: bool,
+    pub case_sensitive: bool,
+    pub col_path: bool,
+    pub col_size: bool,
+    pub col_ext: bool,
+    pub col_modified: bool,
+    pub default_image_method: String,
+    pub image_max_distance: u32,
+    pub export_ask_path: bool,
+    pub export_default_dir: String,
+    pub file_type_groups: Vec<FileTypeGroup>,
+}
+
+impl Default for AdvSearchPrefs {
+    fn default() -> Self {
+        Self {
+            default_mode: "standard".into(),
+            max_results: 0,
+            auto_collapse_on_search: false,
+            include_hidden: false,
+            case_sensitive: false,
+            col_path: true,
+            col_size: true,
+            col_ext: false,
+            col_modified: true,
+            default_image_method: "DHash".into(),
+            image_max_distance: 12,
+            export_ask_path: true,
+            export_default_dir: String::new(),
+            file_type_groups: FileTypeGroup::defaults(),
+        }
+    }
+}
+
+impl AdvSearchPrefs {
+    pub fn load(dir: &std::path::Path) -> Self {
+        let mut p: Self = std::fs::read_to_string(dir.join("adv_search.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        // Ensure built-in default groups are never removed.
+        for def in FileTypeGroup::defaults() {
+            if !p.file_type_groups.iter().any(|g| g.name.eq_ignore_ascii_case(&def.name)) {
+                p.file_type_groups.push(def);
+            }
+        }
+        p
+    }
+    pub fn save(&self, dir: &std::path::Path) {
+        let _ = std::fs::create_dir_all(dir);
+        if let Ok(j) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(dir.join("adv_search.json"), j);
+        }
+    }
+    pub fn reset_default_groups(&mut self) {
+        let defaults = FileTypeGroup::defaults();
+        let custom: Vec<FileTypeGroup> = self.file_type_groups.iter().filter(|g| !g.is_default).cloned().collect();
+        let mut next = defaults;
+        next.extend(custom);
+        self.file_type_groups = next;
+    }
+}
+
+pub fn adv_search_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
+    let cfg_dir = crate::settings::app_dir();
+    let cfg = cfg_dir.as_deref().map(AdvSearchPrefs::load).unwrap_or_default();
+    let mk = |id: &'static str, label: &'static str, checked: bool, f: fn(&mut AdvSearchPrefs)| -> AnyElement {
+        let d = cfg_dir.clone();
+        mini_toggle(id, label, checked, p, move || {
+            if let Some(dir) = &d {
+                let mut c = AdvSearchPrefs::load(dir);
+                f(&mut c);
+                c.save(dir);
+            }
+        })
+    };
+
+    let mut img_methods = h_flex().gap_1p5().flex_wrap();
+    for m in ["FileHash", "AHash", "DHash", "PHash", "WHash", "Pdq", "ColorHash", "Blockhash", "TmkPdq"] {
+        let on = cfg.default_image_method == m;
+        let d = cfg_dir.clone();
+        img_methods = img_methods.child(
+            div()
+                .id(("as-cfg-im", m.len()))
+                .px_2()
+                .py_0p5()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(if on { p.accent } else { p.divider })
+                .bg(if on { p.selection } else { p.pressed })
+                .text_xs()
+                .text_color(if on { p.text } else { p.text_secondary })
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    if let Some(dir) = &d {
+                        let mut c = AdvSearchPrefs::load(dir);
+                        c.default_image_method = m.into();
+                        c.save(dir);
+                    }
+                    window.refresh();
+                    cx.refresh_windows();
+                })
+                .child(m),
+        );
+    }
+
+    let mut dist_row = h_flex().gap_1p5().flex_wrap();
+    for (dist, lbl) in [(0u32, "Exact (0)"), (6, "Strict (≤6)"), (12, "Balanced (≤12)"), (18, "Loose (≤18)")] {
+        let on = cfg.image_max_distance == dist;
+        let d = cfg_dir.clone();
+        dist_row = dist_row.child(
+            div()
+                .id(("as-cfg-d", dist as usize))
+                .px_2()
+                .py_0p5()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(if on { p.accent } else { p.divider })
+                .bg(if on { p.selection } else { p.pressed })
+                .text_xs()
+                .text_color(if on { p.text } else { p.text_secondary })
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    if let Some(dir) = &d {
+                        let mut c = AdvSearchPrefs::load(dir);
+                        c.image_max_distance = dist;
+                        c.save(dir);
+                    }
+                    window.refresh();
+                    cx.refresh_windows();
+                })
+                .child(lbl),
+        );
+    }
+
+    let mut groups_el = v_flex().gap_1();
+    for (i, g) in cfg.file_type_groups.iter().enumerate() {
+        let d_rm = cfg_dir.clone();
+        groups_el = groups_el.child(
+            h_flex()
+                .px_2()
+                .py_1()
+                .gap_2()
+                .items_center()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(p.divider)
+                .bg(p.window_bg)
+                .child(div().w(px(120.)).flex_shrink_0().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.text).child(g.name.clone()))
+                .child(div().flex_1().min_w_0().text_xs().font_family("Consolas").text_color(p.text_secondary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(g.extensions.clone()))
+                .child(
+                    if g.is_default {
+                        div().text_xs().text_color(p.text_tertiary).child("Default (locked)").into_any_element()
+                    } else {
+                        div()
+                            .id(("as-grp-rm", i))
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .text_xs()
+                            .text_color(rgb(0xd64e48))
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(dir) = &d_rm {
+                                    let mut c = AdvSearchPrefs::load(dir);
+                                    if i < c.file_type_groups.len() && !c.file_type_groups[i].is_default {
+                                        c.file_type_groups.remove(i);
+                                        c.save(dir);
+                                    }
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child("Remove")
+                            .into_any_element()
+                    },
+                ),
+        );
+    }
+
+    let d_rst_grp = cfg_dir.clone();
+    vec![
+        info_card(
+            p,
+            "Advanced Search (config\\adv_search.json)",
+            "Configure default search behavior, visible columns, image similarity methods, non-removable default File Type preset groups, categorized profiles, and report export defaults.".into(),
+        ),
+        v_flex()
+            .p_3()
+            .gap_2()
+            .rounded(theme::RADIUS_SM)
+            .border_1()
+            .border_color(p.divider)
+            .bg(p.pressed)
+            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("General & Default Columns"))
+            .child(mk("as-c-col", "Auto-collapse options panel after search completes", cfg.auto_collapse_on_search, |c| c.auto_collapse_on_search = !c.auto_collapse_on_search))
+            .child(mk("as-c-hid", "Include hidden files/folders by default", cfg.include_hidden, |c| c.include_hidden = !c.include_hidden))
+            .child(mk("as-c-cs", "Case-sensitive name matching by default", cfg.case_sensitive, |c| c.case_sensitive = !c.case_sensitive))
+            .child(div().pt_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Default Visible Columns"))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .flex_wrap()
+                    .child(mk("as-col-p", "Path", cfg.col_path, |c| c.col_path = !c.col_path))
+                    .child(mk("as-col-s", "Size", cfg.col_size, |c| c.col_size = !c.col_size))
+                    .child(mk("as-col-e", "Extension", cfg.col_ext, |c| c.col_ext = !c.col_ext))
+                    .child(mk("as-col-m", "Modified", cfg.col_modified, |c| c.col_modified = !c.col_modified)),
+            )
+            .child(div().pt_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Image Mode Default Method & Threshold"))
+            .child(img_methods)
+            .child(dist_row)
+            .child(div().pt_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Default Mode & Result Cap"))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Default mode:"))
+                    .children(["standard", "query", "document", "image"].into_iter().enumerate().map(|(i, m)| {
+                        let on = cfg.default_mode == m;
+                        let d = cfg_dir.clone();
+                        div()
+                            .id(("as-dm", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.window_bg })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(dir) = &d {
+                                    let mut c = AdvSearchPrefs::load(dir);
+                                    c.default_mode = m.into();
+                                    c.save(dir);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(m)
+                    })),
+            )
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Max results:"))
+                    .children([0usize, 1000, 2500, 5000, 10_000, 25_000].into_iter().enumerate().map(|(i, lim)| {
+                        let on = cfg.max_results == lim;
+                        let d = cfg_dir.clone();
+                        div()
+                            .id(("as-mr", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.window_bg })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(dir) = &d {
+                                    let mut c = AdvSearchPrefs::load(dir);
+                                    c.max_results = lim;
+                                    c.save(dir);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(if lim == 0 { "Unlimited".into() } else { lim.to_string() })
+                    })),
+            )
+            .child(div().pt_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Report Export (TXT / CSV / XLSX / HTML / PDF)"))
+            .child(mk("as-exp-ask", "Ask where to save report each time (uncheck to use default folder)", cfg.export_ask_path, |c| c.export_ask_path = !c.export_ask_path))
+            .child({
+                let d_brw = cfg_dir.clone();
+                let d_clr = cfg_dir.clone();
+                let d_rst = cfg_dir.clone();
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().text_xs().text_color(p.text_secondary).child(format!(
+                        "Default export folder: {}",
+                        if cfg.export_default_dir.is_empty() { "<Desktop>" } else { &cfg.export_default_dir }
+                    )))
+                    .child(
+                        div()
+                            .id("as-exp-brw")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.window_bg)
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| {
+                                let d = d_brw.clone();
+                                let rx = cx.prompt_for_paths(PathPromptOptions {
+                                    files: false,
+                                    directories: true,
+                                    multiple: false,
+                                    prompt: Some("Select default Advanced Search export folder".into()),
+                                });
+                                cx.spawn(async move |cx| {
+                                    if let Ok(Ok(Some(paths))) = rx.await {
+                                        if let (Some(chosen), Some(dir)) = (paths.into_iter().next(), d) {
+                                            let mut c = AdvSearchPrefs::load(&dir);
+                                            c.export_default_dir = chosen.display().to_string();
+                                            c.save(&dir);
+                                            let _ = cx.update(|cx| cx.refresh_windows());
+                                        }
+                                    }
+                                }).detach();
+                            })
+                            .child("Browse…"),
+                    )
+                    .when(!cfg.export_default_dir.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id("as-exp-clr")
+                                .px_2()
+                                .py_0p5()
+                                .rounded(theme::RADIUS_SM)
+                                .border_1()
+                                .border_color(p.divider)
+                                .text_xs()
+                                .text_color(p.text_secondary)
+                                .cursor_pointer()
+                                .on_click(move |_, window, cx| {
+                                    if let Some(dir) = &d_clr {
+                                        let mut c = AdvSearchPrefs::load(dir);
+                                        c.export_default_dir.clear();
+                                        c.save(dir);
+                                    }
+                                    window.refresh();
+                                    cx.refresh_windows();
+                                })
+                                .child("Clear"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("as-reset-all")
+                            .px_2p5()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.content_bg)
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(dir) = &d_rst {
+                                    AdvSearchPrefs::default().save(dir);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child("Reset All to Defaults"),
+                    )
+            })
+            .into_any_element(),
+        v_flex()
+            .p_3()
+            .gap_2()
+            .rounded(theme::RADIUS_SM)
+            .border_1()
+            .border_color(p.divider)
+            .bg(p.pressed)
+            .child(
+                h_flex()
+                    .items_center()
+                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("File Type Preset Groups (default groups cannot be removed)"))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("as-grp-rst")
+                            .px_2p5()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.window_bg)
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.hover))
+                            .on_click(move |_, window, cx| {
+                                if let Some(dir) = &d_rst_grp {
+                                    let mut c = AdvSearchPrefs::load(dir);
+                                    c.reset_default_groups();
+                                    c.save(dir);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child("Reset Default Groups"),
+                    ),
+            )
+            .child(groups_el)
+            .into_any_element(),
+        clear_cache_card(p, "as-clr-cache", "Advanced Search Saved State Cache", "adv_search_last.json"),
+        format_help_card(p, "Search Syntax & Format Reference", &[
+            "Standard:   ext:pdf size:>10mb dm:last7d jpg|png !draft",
+            "Query SQL:  size > 10mb AND ext IN ('mp4','mkv') ORDER BY size DESC LIMIT 50",
+            "Document:   \"exact phrase\" keyword !exclude",
+            "Image:      built-in decoders PNG, JPEG, WebP · distance: 0 Exact, 6 Strict, 12 Balanced, 18 Loose",
+            "Templates:  adv_search_template.json (Save Tpl / Load Tpl) · auto-state: adv_search_last.json",
+        ]),
+    ]
+}
+
+pub fn clipboard_catcher_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
+    use rf_core::folderanalyze::clipboard_catcher::{ClipboardPrefs, PasteSpecialPrefs};
+    let cfg_dir = crate::settings::app_dir();
+    let cc = cfg_dir.as_deref().map(ClipboardPrefs::load).unwrap_or_default();
+    let ps = cfg_dir.as_deref().map(PasteSpecialPrefs::load).unwrap_or_default();
+
+    let mk_cc = |id: &'static str, label: &'static str, checked: bool, f: fn(&mut ClipboardPrefs)| -> AnyElement {
+        let d = cfg_dir.clone();
+        mini_toggle(id, label, checked, p, move || {
+            if let Some(dir) = &d {
+                let mut c = ClipboardPrefs::load(dir);
+                f(&mut c);
+                let _ = c.save(dir);
+                crate::background::refresh_tray_labels();
+            }
+        })
+    };
+
+    let mk_ps = |id: &'static str, label: &'static str, checked: bool, f: fn(&mut PasteSpecialPrefs)| -> AnyElement {
+        let d = cfg_dir.clone();
+        mini_toggle(id, label, checked, p, move || {
+            if let Some(dir) = &d {
+                let mut c = PasteSpecialPrefs::load(dir);
+                f(&mut c);
+                let _ = c.save(dir);
+            }
+        })
+    };
+
+    let mut img_fmts = h_flex().gap_1p5().items_center();
+    for (i, fmt) in ["png", "jpg", "webp"].into_iter().enumerate() {
+        let on = ps.normalized_image_ext() == fmt;
+        let d = cfg_dir.clone();
+        img_fmts = img_fmts.child(
+            div()
+                .id(("ps-ifmt", i))
+                .px_2p5()
+                .py_0p5()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(if on { p.accent } else { p.divider })
+                .bg(if on { p.selection } else { p.pressed })
+                .text_xs()
+                .text_color(if on { p.text } else { p.text_secondary })
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    if let Some(dir) = &d {
+                        let mut c = PasteSpecialPrefs::load(dir);
+                        c.image_format = fmt.into();
+                        let _ = c.save(dir);
+                    }
+                    window.refresh();
+                    cx.refresh_windows();
+                })
+                .child(fmt.to_ascii_uppercase()),
+        );
+    }
+
+    let mut txt_exts = h_flex().gap_1p5().items_center();
+    for (i, ext) in ["txt", "md", "json", "log"].into_iter().enumerate() {
+        let on = ps.normalized_text_ext() == ext;
+        let d = cfg_dir.clone();
+        txt_exts = txt_exts.child(
+            div()
+                .id(("ps-text", i))
+                .px_2p5()
+                .py_0p5()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(if on { p.accent } else { p.divider })
+                .bg(if on { p.selection } else { p.pressed })
+                .text_xs()
+                .text_color(if on { p.text } else { p.text_secondary })
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    if let Some(dir) = &d {
+                        let mut c = PasteSpecialPrefs::load(dir);
+                        c.text_ext = ext.into();
+                        let _ = c.save(dir);
+                    }
+                    window.refresh();
+                    cx.refresh_windows();
+                })
+                .child(format!(".{ext}")),
+        );
+    }
+
+    let mut jpg_quals = h_flex().gap_1().items_center();
+    for (i, q) in [75u8, 85, 90, 95, 100].into_iter().enumerate() {
+        let on = ps.image_quality == q;
+        let d = cfg_dir.clone();
+        jpg_quals = jpg_quals.child(
+            div()
+                .id(("ps-jq", i))
+                .px_2()
+                .py_0p5()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(if on { p.accent } else { p.divider })
+                .bg(if on { p.selection } else { p.pressed })
+                .text_xs()
+                .text_color(if on { p.text } else { p.text_secondary })
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    if let Some(dir) = &d {
+                        let mut c = PasteSpecialPrefs::load(dir);
+                        c.image_quality = q;
+                        let _ = c.save(dir);
+                    }
+                    window.refresh();
+                    cx.refresh_windows();
+                })
+                .child(format!("{q}%")),
+        );
+    }
+
+    let mut zip_lvls = h_flex().gap_1().items_center();
+    for (i, lvl) in [0u8, 3, 5, 7, 9].into_iter().enumerate() {
+        let on = ps.zip_level == lvl;
+        let d = cfg_dir.clone();
+        zip_lvls = zip_lvls.child(
+            div()
+                .id(("ps-zl", i))
+                .px_2()
+                .py_0p5()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(if on { p.accent } else { p.divider })
+                .bg(if on { p.selection } else { p.pressed })
+                .text_xs()
+                .text_color(if on { p.text } else { p.text_secondary })
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    if let Some(dir) = &d {
+                        let mut c = PasteSpecialPrefs::load(dir);
+                        c.zip_level = lvl;
+                        let _ = c.save(dir);
+                    }
+                    window.refresh();
+                    cx.refresh_windows();
+                })
+                .child(format!("{lvl}")),
+        );
+    }
+
+    vec![
+        v_flex()
+            .gap_0p5()
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Clipboard Catcher (Off by default)"))
+            .child(div().text_xs().text_color(p.text_secondary).child("Portable clipboard history with search, pins, tags, secret masking & offline text tools. Also controls visibility of the taskbar/tray menu item."))
+            .into_any_element(),
+        v_flex()
+            .p_3()
+            .gap_2()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(p.divider)
+            .bg(p.pressed)
+            .child(mk_cc("cc-en", "Enable Clipboard Catcher (also shows Clipboard Catcher in tray menu)", cc.enabled, |c| c.enabled = !c.enabled))
+            .child(mk_cc("cc-pers", "Persist history to config\\clipboard_history.json", cc.persist_history, |c| c.persist_history = !c.persist_history))
+            .child(mk_cc("cc-txt", "Capture text, URLs & code", cc.capture_text, |c| c.capture_text = !c.capture_text))
+            .child(mk_cc("cc-files", "Capture copied file lists", cc.capture_files, |c| c.capture_files = !c.capture_files))
+            .child(mk_cc("cc-img", "Capture images to cache\\clipboard\\", cc.capture_images, |c| c.capture_images = !c.capture_images))
+            .child(mk_cc("cc-ded", "Deduplicate consecutive/matching entries (move to top)", cc.dedupe_consecutive, |c| c.dedupe_consecutive = !c.dedupe_consecutive))
+            .child(mk_cc("cc-sec", "Mask potential secrets / API keys until revealed", cc.mask_secrets, |c| c.mask_secrets = !c.mask_secrets))
+            .child(mk_cc("cc-ask", "Ask folder each time when saving selected items", cc.save_ask_folder, |c| c.save_ask_folder = !c.save_ask_folder))
+            .child(mk_cc("cc-prev", "Show preview & offline text tools pane", cc.show_preview_pane, |c| c.show_preview_pane = !c.show_preview_pane))
+            .child({
+                let mut row = h_flex().gap_1().items_center().flex_wrap()
+                    .child(div().text_xs().text_color(p.text).child("Poll interval:"));
+                for (i, ms) in [250u64, 500, 1000, 2000].into_iter().enumerate() {
+                    let on = cc.poll_interval_ms == ms;
+                    let d = cfg_dir.clone();
+                    row = row.child(
+                        div()
+                            .id(("cc-poll", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.pressed })
+                            .text_xs()
+                            .text_color(if on { p.text } else { p.text_secondary })
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(dir) = &d {
+                                    let mut c = ClipboardPrefs::load(dir);
+                                    c.poll_interval_ms = ms;
+                                    let _ = c.save(dir);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(format!("{ms} ms")),
+                    );
+                }
+                row
+            })
+            .child({
+                let mut row = h_flex().gap_1().items_center().flex_wrap()
+                    .child(div().text_xs().text_color(p.text).child("Max history items:"));
+                for (i, cap) in [0usize, 50, 200, 500, 1000].into_iter().enumerate() {
+                    let on = cc.max_items == cap;
+                    let d = cfg_dir.clone();
+                    row = row.child(
+                        div()
+                            .id(("cc-cap", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.pressed })
+                            .text_xs()
+                            .text_color(if on { p.text } else { p.text_secondary })
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(dir) = &d {
+                                    let mut c = ClipboardPrefs::load(dir);
+                                    c.max_items = cap;
+                                    let _ = c.save(dir);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(if cap == 0 { "Unlimited".into() } else { format!("{cap}") }),
+                    );
+                }
+                row
+            })
+            .child({
+                let mut row = h_flex().gap_1().items_center().flex_wrap()
+                    .child(div().text_xs().text_color(p.text).child("Saved text extension:"));
+                for (i, ext) in ["txt", "md", "json", "log"].into_iter().enumerate() {
+                    let on = cc.save_text_ext.eq_ignore_ascii_case(ext);
+                    let d = cfg_dir.clone();
+                    row = row.child(
+                        div()
+                            .id(("cc-sext", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.pressed })
+                            .text_xs()
+                            .text_color(if on { p.text } else { p.text_secondary })
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(dir) = &d {
+                                    let mut c = ClipboardPrefs::load(dir);
+                                    c.save_text_ext = ext.into();
+                                    let _ = c.save(dir);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(format!(".{ext}")),
+                    );
+                }
+                row
+            })
+            .child({
+                let dir_pick = cfg_dir.clone();
+                let cur_dir = if cc.save_default_dir.is_empty() { "Not set (always prompts)".into() } else { cc.save_default_dir.clone() };
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().text_xs().text_color(p.text_secondary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(format!("Default save folder: {cur_dir}")))
+                    .child(
+                        div()
+                            .id("cc-sdir-br")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.window_bg)
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.hover))
+                            .on_click(move |_, _, cx| {
+                                let rx = cx.prompt_for_paths(PathPromptOptions {
+                                    files: false,
+                                    directories: true,
+                                    multiple: false,
+                                    prompt: Some("Choose default Clipboard Catcher save folder".into()),
+                                });
+                                let d = dir_pick.clone();
+                                cx.spawn(async move |cx| {
+                                    if let Ok(Ok(Some(paths))) = rx.await {
+                                        if let (Some(chosen), Some(cfg_d)) = (paths.into_iter().next(), d) {
+                                            let mut c = ClipboardPrefs::load(&cfg_d);
+                                            c.save_default_dir = chosen.display().to_string();
+                                            let _ = c.save(&cfg_d);
+                                            let _ = cx.update(|cx| cx.refresh_windows());
+                                        }
+                                    }
+                                }).detach();
+                            })
+                            .child("Browse…"),
+                    )
+            })
+            .into_any_element(),
+        v_flex()
+            .gap_0p5()
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Paste Special Defaults"))
+            .child(div().text_xs().text_color(p.text_secondary).child("Defaults for the right-click Paste Special menu (config\\paste_special.json)."))
+            .into_any_element(),
+        v_flex()
+            .p_3()
+            .gap_2p5()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(p.divider)
+            .bg(p.pressed)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text).child("Default image format:"))
+                    .child(img_fmts),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text).child("JPEG quality:"))
+                    .child(jpg_quals),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text).child("Default text extension:"))
+                    .child(txt_exts),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text).child("Paste Zipped compression level:"))
+                    .child(zip_lvls),
+            )
+            .child(mk_ps("ps-img-ts", "Append timestamp suffix to pasted image filenames", ps.image_timestamp_suffix, |c| c.image_timestamp_suffix = !c.image_timestamp_suffix))
+            .child(mk_ps("ps-img-pr", "Prompt for filename before saving pasted image", ps.image_prompt_name, |c| c.image_prompt_name = !c.image_prompt_name))
+            .child(mk_ps("ps-txt-pr", "Prompt for filename before saving pasted text", ps.text_prompt_name, |c| c.text_prompt_name = !c.text_prompt_name))
+            .child(mk_ps("ps-bk-ts", "Use readable timestamp (YYYY-MM-DD_HH-MM-SS) for Paste (Backup)", ps.backup_readable_time, |c| c.backup_readable_time = !c.backup_readable_time))
+            .child(mk_ps("ps-keep", "Keep previous clipboard snapshot for Restore Previous Clipboard", ps.keep_prev_snapshot, |c| c.keep_prev_snapshot = !c.keep_prev_snapshot))
+            .child(mk_ps("ps-share", "Share default image format with Clipboard Catcher saves", ps.share_image_format_with_catcher, |c| c.share_image_format_with_catcher = !c.share_image_format_with_catcher))
+            .into_any_element(),
+        clear_cache_card(p, "cc-clr-cache", "Clipboard Catcher History", "clipboard_history.json"),
+        clear_cache_card(p, "cc-clr-img-cache", "Clipboard Catcher Captured Images Cache", r"cache\clipboard"),
+        format_help_card(p, "Format & Config Reference", &[
+            "clipboard_catcher.json: enabled (false), poll_interval_ms (500), max_items (0 = Unlimited), ignored_apps: [\"keepass.exe\"]",
+            "paste_special.json:     image_format (png|jpg|webp), image_quality (50-100), image_prefix, text_ext, zip_level (0-9)",
+            "Saved filenames:        clip_YYYYMMDD_HHMMSS_001.<ext>  |  pasted_YYYYMMDD_HHMMSS.<ext>",
+            "Tags format:            comma-separated  (e.g. work, api, snippet)",
+        ]),
+        h_flex()
+            .gap_2()
+            .flex_wrap()
+            .items_center()
+            .child(
+                div()
+                    .id("cc-open-cfg")
+                    .px_2p5()
+                    .py_1()
+                    .rounded(theme::RADIUS_SM)
+                    .border_1()
+                    .border_color(p.divider)
+                    .bg(p.pressed)
+                    .text_xs()
+                    .text_color(p.text)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .on_click({
+                        let d = cfg_dir.clone();
+                        move |_, _, _| {
+                            if let Some(dir) = &d {
+                                let f = dir.join("clipboard_catcher.json");
+                                if !f.exists() { let _ = ClipboardPrefs::default().save(dir); }
+                                let _ = std::process::Command::new("notepad.exe").arg(f).spawn();
+                            }
+                        }
+                    })
+                    .child("Edit clipboard_catcher.json (ignored_apps…)"),
+            )
+            .child(
+                div()
+                    .id("ps-open-cfg")
+                    .px_2p5()
+                    .py_1()
+                    .rounded(theme::RADIUS_SM)
+                    .border_1()
+                    .border_color(p.divider)
+                    .bg(p.pressed)
+                    .text_xs()
+                    .text_color(p.text)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .on_click({
+                        let d = cfg_dir.clone();
+                        move |_, _, _| {
+                            if let Some(dir) = &d {
+                                let f = dir.join("paste_special.json");
+                                if !f.exists() { let _ = PasteSpecialPrefs::default().save(dir); }
+                                let _ = std::process::Command::new("notepad.exe").arg(f).spawn();
+                            }
+                        }
+                    })
+                    .child("Edit paste_special.json (prefixes, zip_default_name…)"),
+            )
+            .child({
+                let d = cfg_dir.clone();
+                div()
+                    .id("cc-reset-all")
+                    .px_2p5()
+                    .py_1()
+                    .rounded(theme::RADIUS_SM)
+                    .border_1()
+                    .border_color(p.divider)
+                    .bg(p.content_bg)
+                    .text_xs()
+                    .text_color(p.text)
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        if let Some(dir) = &d {
+                            let _ = ClipboardPrefs::default().save(dir);
+                            let _ = PasteSpecialPrefs::default().save(dir);
+                        }
+                        window.refresh();
+                        cx.refresh_windows();
+                    })
+                    .child("Reset All to Defaults")
+            })
+            .into_any_element(),
+    ]
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct AdvRenamePrefs {
+    pub default_conflict: String,
+    pub preview_limit: usize,
+    pub auto_load_last_profile: bool,
+    pub show_help_inline: bool,
+}
+
+impl Default for AdvRenamePrefs {
+    fn default() -> Self {
+        Self {
+            default_conflict: "skip".into(),
+            preview_limit: 0,
+            auto_load_last_profile: false,
+            show_help_inline: true,
+        }
+    }
+}
+
+impl AdvRenamePrefs {
+    pub fn load(dir: &std::path::Path) -> Self {
+        std::fs::read_to_string(dir.join("adv_rename_prefs.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+    pub fn save(&self, dir: &std::path::Path) {
+        let _ = std::fs::create_dir_all(dir);
+        if let Ok(j) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(dir.join("adv_rename_prefs.json"), j);
+        }
+    }
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct BulkCreatePrefs {
+    pub default_mode: String,
+    pub skip_existing: bool,
+}
+
+impl Default for BulkCreatePrefs {
+    fn default() -> Self {
+        Self {
+            default_mode: "auto".into(),
+            skip_existing: true,
+        }
+    }
+}
+
+impl BulkCreatePrefs {
+    pub fn load(dir: &std::path::Path) -> Self {
+        std::fs::read_to_string(dir.join("bulk_create_prefs.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+    pub fn save(&self, dir: &std::path::Path) {
+        let _ = std::fs::create_dir_all(dir);
+        if let Ok(j) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(dir.join("bulk_create_prefs.json"), j);
+        }
+    }
+}
+
+pub fn search_palette_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
+    use rf_core::folderanalyze::search_palette::SearchPaletteConfig;
+    let cfg_dir = crate::settings::app_dir();
+    let cfg: SearchPaletteConfig = cfg_dir
+        .as_deref()
+        .and_then(|d| std::fs::read_to_string(d.join("search_palette.json")).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let save_sp = |dir: &std::path::Path, c: &SearchPaletteConfig| {
+        let _ = std::fs::create_dir_all(dir);
+        if let Ok(j) = serde_json::to_string_pretty(c) {
+            let _ = std::fs::write(dir.join("search_palette.json"), j);
+        }
+    };
+    let load_sp = |dir: &std::path::Path| -> SearchPaletteConfig {
+        std::fs::read_to_string(dir.join("search_palette.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    };
+    let mk = |id: &'static str, label: &'static str, checked: bool, f: fn(&mut SearchPaletteConfig)| -> AnyElement {
+        let d = cfg_dir.clone();
+        mini_toggle(id, label, checked, p, move || {
+            if let Some(dir) = &d {
+                let mut c = load_sp(dir);
+                f(&mut c);
+                save_sp(dir, &c);
+            }
+        })
+    };
+
+    vec![
+        info_card(
+            p,
+            "Search Palette & Quick Search (config\\search_palette.json)",
+            "Configure trigram acceleration, name-index cache auto-save interval, live preview pane, extended match syntax, and custom channel folder.".into(),
+        ),
+        v_flex()
+            .p_3()
+            .gap_2()
+            .rounded(theme::RADIUS_SM)
+            .border_1()
+            .border_color(p.divider)
+            .bg(p.pressed)
+            .child(mk("sp-tri", "Enable trigram index acceleration", cfg.trigram_index_enabled, |c| c.trigram_index_enabled = !c.trigram_index_enabled))
+            .child(mk("sp-prev", "Enable live side preview pane in Quick Search", cfg.palette_preview_enabled, |c| c.palette_preview_enabled = !c.palette_preview_enabled))
+            .child(mk("sp-ext", "Enable extended match syntax ('exact, ^prefix, suffix$, !negate)", cfg.extended_syntax_enabled, |c| c.extended_syntax_enabled = !c.extended_syntax_enabled))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Cache auto-save interval:"))
+                    .children([(0u64, "Off"), (60, "1 min"), (300, "5 min"), (900, "15 min"), (1800, "30 min")].into_iter().enumerate().map(|(i, (sec, lbl))| {
+                        let on = cfg.cache_auto_save_secs == sec;
+                        let d = cfg_dir.clone();
+                        div()
+                            .id(("sp-cas", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.window_bg })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(dir) = &d {
+                                    let mut c = load_sp(dir);
+                                    c.cache_auto_save_secs = sec;
+                                    save_sp(dir, &c);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(lbl)
+                    })),
+            )
+            .child(div().text_xs().text_color(p.text_secondary).child(format!("Channels directory: <config>\\{}", cfg.tv_channels_dir)))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child({
+                        let d = cfg_dir.clone();
+                        div()
+                            .id("sp-edit-json")
+                            .px_2p5()
+                            .py_1()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.window_bg)
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, _, _| {
+                                if let Some(dir) = &d {
+                                    let f = dir.join("search_palette.json");
+                                    if !f.exists() { save_sp(dir, &SearchPaletteConfig::default()); }
+                                    let _ = std::process::Command::new("notepad.exe").arg(f).spawn();
+                                }
+                            })
+                            .child("Edit search_palette.json…")
+                    })
+                    .child({
+                        let d = cfg_dir.clone();
+                        div()
+                            .id("sp-reset")
+                            .px_2p5()
+                            .py_1()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.content_bg)
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(dir) = &d {
+                                    save_sp(dir, &SearchPaletteConfig::default());
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child("Reset to Defaults")
+                    }),
+            )
+            .into_any_element(),
+        format_help_card(
+            p,
+            "Extended Search Palette Syntax",
+            &[
+                "Tokens: 'exact (substring) · ^prefix · suffix$ · !negate · space = AND",
+                "Config: search_palette.json · Channels folder: config\\tv_channels\\",
+            ],
+        ),
+    ]
+}
+
+pub fn adv_rename_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
+    let cfg_dir = crate::settings::app_dir();
+    let cfg = cfg_dir.as_deref().map(AdvRenamePrefs::load).unwrap_or_default();
+    let mk = |id: &'static str, label: &'static str, checked: bool, f: fn(&mut AdvRenamePrefs)| -> AnyElement {
+        let d = cfg_dir.clone();
+        mini_toggle(id, label, checked, p, move || {
+            if let Some(dir) = &d {
+                let mut c = AdvRenamePrefs::load(dir);
+                f(&mut c);
+                c.save(dir);
+            }
+        })
+    };
+
+    vec![
+        info_card(
+            p,
+            "Advanced Bulk Rename (config\\adv_rename_prefs.json)",
+            "Configure default conflict resolution, preview row cap (Unlimited by default), profile auto-loading, and undo history management.".into(),
+        ),
+        v_flex()
+            .p_3()
+            .gap_2()
+            .rounded(theme::RADIUS_SM)
+            .border_1()
+            .border_color(p.divider)
+            .bg(p.pressed)
+            .child(mk("ar-auto-prof", "Auto-load last saved rename profile on open", cfg.auto_load_last_profile, |c| c.auto_load_last_profile = !c.auto_load_last_profile))
+            .child(mk("ar-help", "Show format notes & token help inside action panel", cfg.show_help_inline, |c| c.show_help_inline = !c.show_help_inline))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Default conflict policy:"))
+                    .children([("skip", "Skip"), ("auto_number", "Auto-Number"), ("overwrite", "Overwrite")].into_iter().enumerate().map(|(i, (pol, lbl))| {
+                        let on = cfg.default_conflict == pol;
+                        let d = cfg_dir.clone();
+                        div()
+                            .id(("ar-pol", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.window_bg })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(dir) = &d {
+                                    let mut c = AdvRenamePrefs::load(dir);
+                                    c.default_conflict = pol.into();
+                                    c.save(dir);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(lbl)
+                    })),
+            )
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Preview limit:"))
+                    .children([(0usize, "Unlimited"), (500, "500"), (2000, "2,000"), (10_000, "10,000")].into_iter().enumerate().map(|(i, (lim, lbl))| {
+                        let on = cfg.preview_limit == lim;
+                        let d = cfg_dir.clone();
+                        div()
+                            .id(("ar-lim", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.window_bg })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(dir) = &d {
+                                    let mut c = AdvRenamePrefs::load(dir);
+                                    c.preview_limit = lim;
+                                    c.save(dir);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(lbl)
+                    }))
+                    .child({
+                        let d = cfg_dir.clone();
+                        div()
+                            .id("ar-reset")
+                            .px_2p5()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.divider)
+                            .bg(p.content_bg)
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(dir) = &d {
+                                    AdvRenamePrefs::default().save(dir);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child("Reset to Defaults")
+                    }),
+            )
+            .into_any_element(),
+        clear_cache_card(p, "ar-clr-undo", "Advanced Bulk Rename Undo History", "adv_rename_undo.json"),
+        format_help_card(
+            p,
+            "Advanced Bulk Rename Action & Token Reference",
+            &[
+                "Actions: Change Extension, String Replacement, Multiple Replacement, Insertion, Move String, Char Deletion, Enumeration, MP3 Tag, Date/Time, Random, Case, From List, Regex, EXIF, EPUB.",
+                "Tokens: %name%, %ext%, %num%, %folder1%..%folderN%, %id3_artist%, %exif_date%, %epub_title%, %%.",
+            ],
+        ),
+    ]
+}
+
+pub fn bulk_create_page(p: &Palette, _cx: &App) -> Vec<AnyElement> {
+    let cfg_dir = crate::settings::app_dir();
+    let cfg = cfg_dir.as_deref().map(BulkCreatePrefs::load).unwrap_or_default();
+    let mk = |id: &'static str, label: &'static str, checked: bool, f: fn(&mut BulkCreatePrefs)| -> AnyElement {
+        let d = cfg_dir.clone();
+        mini_toggle(id, label, checked, p, move || {
+            if let Some(dir) = &d {
+                let mut c = BulkCreatePrefs::load(dir);
+                f(&mut c);
+                c.save(dir);
+            }
+        })
+    };
+
+    vec![
+        info_card(
+            p,
+            "Create Folders & Files from List (config\\bulk_create_prefs.json)",
+            "Configure the default creation mode when opening Create Folders & Files from List.".into(),
+        ),
+        v_flex()
+            .p_3()
+            .gap_2()
+            .rounded(theme::RADIUS_SM)
+            .border_1()
+            .border_color(p.divider)
+            .bg(p.pressed)
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_xs().text_color(p.text_secondary).child("Default mode:"))
+                    .children([("auto", "Auto (slash = folder)"), ("folders", "Folders Only"), ("files", "Text Files Only")].into_iter().enumerate().map(|(i, (m, lbl))| {
+                        let on = cfg.default_mode == m;
+                        let d = cfg_dir.clone();
+                        div()
+                            .id(("bc-dm", i))
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(if on { p.accent } else { p.divider })
+                            .bg(if on { p.selection } else { p.window_bg })
+                            .text_xs()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(dir) = &d {
+                                    let mut c = BulkCreatePrefs::load(dir);
+                                    c.default_mode = m.into();
+                                    c.save(dir);
+                                }
+                                window.refresh();
+                                cx.refresh_windows();
+                            })
+                            .child(lbl)
+                    })),
+            )
+            .child(mk("bc-skip", "Skip existing files/folders instead of overwriting", cfg.skip_existing, |c| c.skip_existing = !c.skip_existing))
+            .child({
+                let d = cfg_dir.clone();
+                div()
+                    .id("bc-reset")
+                    .mt_1()
+                    .px_2p5()
+                    .py_1()
+                    .w(px(150.))
+                    .rounded(theme::RADIUS_SM)
+                    .border_1()
+                    .border_color(p.divider)
+                    .bg(p.window_bg)
+                    .text_xs()
+                    .text_color(p.text)
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        if let Some(dir) = &d {
+                            BulkCreatePrefs::default().save(dir);
+                        }
+                        window.refresh();
+                        cx.refresh_windows();
+                    })
+                    .child("Reset to Defaults")
+            })
+            .into_any_element(),
+        format_help_card(
+            p,
+            "Create Folders & Files Syntax Reference",
+            &[
+                "Auto mode: Trailing `/` or `\\` (or no extension) creates a folder; `name.ext` creates an empty file and parent folders.",
+                "Comments: Lines starting with `#` and blank lines are ignored.",
+            ],
+        ),
     ]
 }

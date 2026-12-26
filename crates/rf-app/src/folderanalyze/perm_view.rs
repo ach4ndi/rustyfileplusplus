@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -295,7 +296,8 @@ pub fn render_perm_reporter<V: 'static>(
     let body: AnyElement = match state.active_tab {
         PermTab::FolderTree => {
             let visible = collect_visible_tree(&state.data.nodes, &state.expanded);
-            let mut tree_el = v_flex().id("pr-tree").flex_1().min_h_0().overflow_y_scroll().p_2().gap_0p5();
+            let pr_tree_scroll = ScrollHandle::new();
+            let mut tree_el = v_flex().id("pr-tree").track_scroll(&pr_tree_scroll).size_full().overflow_hidden().overflow_y_scroll().p_2().gap_0p5();
             if visible.is_empty() {
                 tree_el = tree_el.child(div().p_2().text_xs().text_color(p.text_tertiary).child(if state.running { "Scanning folders…" } else { "No folder data yet. Click Run / Rescan." }));
             } else {
@@ -339,7 +341,7 @@ pub fn render_perm_reporter<V: 'static>(
                 .h_full()
                 .border_r_1()
                 .border_color(p.divider)
-                .child(tree_el)
+                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(tree_el).child(Scrollbar::vertical(&pr_tree_scroll).id("pr-tree-scroll").mode(ScrollbarMode::Always)))
                 .child(
                     v_flex()
                         .flex_shrink_0()
@@ -397,11 +399,12 @@ pub fn render_perm_reporter<V: 'static>(
                     );
                 }
 
-                v_flex()
+                let pr_det_scroll = ScrollHandle::new();
+                let det = v_flex()
                     .id("pr-detail")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
+                    .track_scroll(&pr_det_scroll)
+                    .size_full()
+                    .overflow_hidden()
                     .overflow_y_scroll()
                     .p_3()
                     .gap_3()
@@ -435,8 +438,8 @@ pub fn render_perm_reporter<V: 'static>(
                             .border_color(p.divider)
                             .child(div().px_2().py_1().bg(p.pressed).border_b_1().border_color(p.divider).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.accent).child(format!("Subfolders ({} immediate / {} total)", node.immediate_subfolders, node.total_subfolders)))
                             .child(sub_rows),
-                    )
-                    .into_any_element()
+                    );
+                div().relative().flex_1().min_w_0().h_full().overflow_hidden().child(det).child(Scrollbar::vertical(&pr_det_scroll).id("pr-detail-scroll").mode(ScrollbarMode::Always)).into_any_element()
             } else {
                 div().flex_1().p_6().text_sm().text_color(p.text_tertiary).child("Select a folder in the tree to inspect its permissions.").into_any_element()
             };
@@ -459,9 +462,13 @@ pub fn render_perm_reporter<V: 'static>(
             let page = state.page.min(total_pages.saturating_sub(1));
             let slice = &filtered[(page * PAGE_SIZE)..filtered.len().min((page + 1) * PAGE_SIZE)];
 
-            let mut list = v_flex().id("pr-fp-rows").flex_1().min_h_0().overflow_y_scroll();
+            let pr_fp_scroll = ScrollHandle::new();
+            let mut list = v_flex().id("pr-fp-rows").track_scroll(&pr_fp_scroll).size_full().overflow_hidden().overflow_y_scroll();
             for (i, r) in slice.iter().enumerate() {
                 let (bg_hex, fg_hex) = perm_badge_colors(r.ace.basic_perms);
+                let rp = r.path.clone();
+                let row_own = r.owner.clone();
+                let row_acct = r.ace.account.clone();
                 list = list.child(
                     h_flex()
                         .id(("pr-fp", i))
@@ -472,6 +479,30 @@ pub fn render_perm_reporter<V: 'static>(
                         .border_b_1()
                         .border_color(p.divider)
                         .hover(|s| s.bg(p.hover))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                            use crate::fluent_menu::{self, Item, Menu, MenuIcon};
+                            use gpui_kit::assets::IconName as L;
+                            let p_tab = PathBuf::from(&rp);
+                            let p_cp = rp.clone();
+                            let p_ow = row_own.clone();
+                            let p_ac = row_acct.clone();
+                            let items = vec![
+                                Item::action("Open Folder in New Tab", MenuIcon::Lucide(L::FolderOpen), move |window, cx| {
+                                    crate::workspace::open_path_select_in_tab(p_tab.clone(), window, cx);
+                                }),
+                                Item::Separator,
+                                Item::action("Copy Path", MenuIcon::Lucide(L::Copy), move |_, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(p_cp.clone()));
+                                }),
+                                Item::action("Copy Account", MenuIcon::Lucide(L::FileText), move |_, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(p_ac.clone()));
+                                }),
+                                Item::action("Copy Owner", MenuIcon::Lucide(L::FileText), move |_, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(p_ow.clone()));
+                                }),
+                            ];
+                            fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+                        }))
                         .child(div().w(px(240.)).flex_shrink_0().text_xs().text_color(p.text).overflow_hidden().whitespace_nowrap().child(r.path.clone()))
                         .child(div().w(px(72.)).flex_shrink_0().text_xs().text_color(p.text_secondary).child(r.ace.account_type))
                         .child(div().w(px(190.)).flex_shrink_0().text_xs().text_color(p.text).overflow_hidden().whitespace_nowrap().child(r.ace.account.clone()))
@@ -488,7 +519,7 @@ pub fn render_perm_reporter<V: 'static>(
             v_flex()
                 .flex_1()
                 .min_h_0()
-                .child(div().id("pr-fp-wrap").flex_1().min_h_0().overflow_hidden().overflow_x_scroll().child(v_flex().h_full().min_w_full().child(list)))
+                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(div().id("pr-fp-wrap").size_full().overflow_hidden().overflow_x_scroll().child(v_flex().h_full().min_w_full().child(list))).child(Scrollbar::vertical(&pr_fp_scroll).id("pr-fp-scroll").mode(ScrollbarMode::Always)))
                 .child(
                     h_flex()
                         .flex_shrink_0()
@@ -505,7 +536,8 @@ pub fn render_perm_reporter<V: 'static>(
                 .into_any_element()
         }
         PermTab::FilePerms => {
-            let mut list = v_flex().id("pr-flp").flex_1().min_h_0().overflow_y_scroll();
+            let pr_flp_scroll = ScrollHandle::new();
+            let mut list = v_flex().id("pr-flp").track_scroll(&pr_flp_scroll).size_full().overflow_hidden().overflow_y_scroll();
             if state.data.file_rows.is_empty() {
                 list = list.child(div().p_6().text_sm().text_color(p.text_tertiary).child("No files with non-inherited or differing permissions found."));
             } else {
@@ -525,11 +557,12 @@ pub fn render_perm_reporter<V: 'static>(
                     );
                 }
             }
-            list.into_any_element()
+            div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(Scrollbar::vertical(&pr_flp_scroll).id("pr-flp-scroll").mode(ScrollbarMode::Always)).into_any_element()
         }
         PermTab::FileOwners => {
             let total_bytes: u64 = state.data.owners.iter().map(|o| o.bytes).sum::<u64>().max(1);
-            let mut list = v_flex().id("pr-own").flex_1().min_h_0().overflow_y_scroll().p_2().gap_1();
+            let pr_own_scroll = ScrollHandle::new();
+            let mut list = v_flex().id("pr-own").track_scroll(&pr_own_scroll).size_full().overflow_hidden().overflow_y_scroll().p_2().gap_1();
             if state.data.owners.is_empty() {
                 list = list.child(div().p_4().text_sm().text_color(p.text_tertiary).child("No file owner data yet."));
             } else {
@@ -553,10 +586,11 @@ pub fn render_perm_reporter<V: 'static>(
                     );
                 }
             }
-            list.into_any_element()
+            div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(Scrollbar::vertical(&pr_own_scroll).id("pr-own-scroll").mode(ScrollbarMode::Always)).into_any_element()
         }
         PermTab::Shares => {
-            let mut list = v_flex().id("pr-sh").flex_1().min_h_0().overflow_y_scroll();
+            let pr_sh_scroll = ScrollHandle::new();
+            let mut list = v_flex().id("pr-sh").track_scroll(&pr_sh_scroll).size_full().overflow_hidden().overflow_y_scroll();
             if state.data.shares.is_empty() {
                 list = list.child(div().p_6().text_sm().text_color(p.text_tertiary).child("No local SMB shares reported."));
             } else {
@@ -577,13 +611,14 @@ pub fn render_perm_reporter<V: 'static>(
                     );
                 }
             }
-            list.into_any_element()
+            div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(Scrollbar::vertical(&pr_sh_scroll).id("pr-sh-scroll").mode(ScrollbarMode::Always)).into_any_element()
         }
         PermTab::DirList => {
             let cb_add = on_add_dir.clone();
             let cb_cl = on_clear_dirs.clone();
             let cb_go = on_start.clone();
-            let mut list = v_flex().id("pr-dl").flex_1().min_h_0().overflow_y_scroll().p_3().gap_1();
+            let pr_dl_scroll = ScrollHandle::new();
+            let mut list = v_flex().id("pr-dl").track_scroll(&pr_dl_scroll).size_full().overflow_hidden().overflow_y_scroll().p_3().gap_1();
             for (i, d) in state.dirs.iter().enumerate() {
                 let cb_rm = on_remove_dir.clone();
                 list = list.child(
@@ -615,7 +650,7 @@ pub fn render_perm_reporter<V: 'static>(
                         .child(btn("pr-dl-c", "Clear", false).on_click(cx.listener(move |v, _, _, cx| cb_cl(v, cx))))
                         .child(btn("pr-dl-g", "Scan All", true).on_click(cx.listener(move |v, _, _, cx| cb_go(v, cx)))),
                 )
-                .child(list)
+                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(Scrollbar::vertical(&pr_dl_scroll).id("pr-dl-scroll").mode(ScrollbarMode::Always)))
                 .into_any_element()
         }
     };

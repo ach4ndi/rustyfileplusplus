@@ -3,6 +3,7 @@
 pub mod adv_rename_view;
 pub mod adv_search_view;
 pub mod bulk_create_view;
+pub mod clipboard_catcher_view;
 pub mod comic_view;
 pub mod empty_dirs_view;
 pub mod epub_view;

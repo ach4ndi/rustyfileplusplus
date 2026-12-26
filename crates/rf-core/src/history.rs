@@ -28,6 +28,7 @@ pub enum ToolKind {
     QuickTriage,
     FileLocker,
     AdvancedRename,
+    ClipboardCatcher,
 }
 
 impl ToolKind {
@@ -58,6 +59,7 @@ impl ToolKind {
             Self::QuickTriage => "Quick Triage",
             Self::FileLocker => "File Locker",
             Self::AdvancedRename => "Advanced Bulk Rename",
+            Self::ClipboardCatcher => "Clipboard Catcher",
         }
     }
 
@@ -93,6 +95,7 @@ impl ToolKind {
             Self::QuickTriage => "quick-triage",
             Self::FileLocker => "file-locker",
             Self::AdvancedRename => "advanced-rename",
+            Self::ClipboardCatcher => "clipboard-catcher",
         }
     }
 
@@ -123,6 +126,7 @@ impl ToolKind {
             "quick-triage" => Self::QuickTriage,
             "file-locker" => Self::FileLocker,
             "advanced-rename" => Self::AdvancedRename,
+            "clipboard-catcher" => Self::ClipboardCatcher,
             _ => return None,
         })
     }

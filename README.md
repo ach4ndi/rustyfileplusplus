@@ -54,6 +54,9 @@
   <sub>Made by one person. If rustyfiles becomes your everyday file manager, please consider supporting it.</sub>
 </p>
 
+> [!NOTE]
+> **About this fork (`folder-personal` branch):** This branch focuses on a **Windows-first implementation** tailored for everyday file-management chores and quickly exploring large collections of files. Its main aim is **portability and union** — keeping configuration in `<exe_dir>\config\` and optional helpers in `<exe_dir>\tools\`, and combining everyday tools into one unified app instead of juggling many separate small utilities. See [**About this branch (`folder-personal`)**](#about-this-branch-folder-personal) for the full feature list.
+
 > [!WARNING]
 > **Microsoft Defender and some other antivirus programs may flag the download as a trojan (for example "Trojan:Win32/Wacatac.B!ml").
 > This is a false positive.** It is a machine-learning guess about the small launcher that the installer (Velopack) puts next to the
@@ -681,6 +684,72 @@ Built with [windows-rs](https://github.com/microsoft/windows-rs), [Velopack](htt
 [Cal Sans UI](https://github.com/calcom/sans-ui) by Mark Davis, renamed and hinted (SIL OFL 1.1, in
 `crates/rf-app/assets/fonts`).
 
+## About this branch (`folder-personal`)
+
+### Goals & Philosophy
+
+- **Windows-first:** built around everyday Windows file-management chores and quickly browsing large personal collections of files (images, comics, ebooks, fonts, archives, and code).
+- **Portability:** tool configurations, profiles, and history live alongside the executable under `<exe_dir>\config\`, and optional external helper binaries (`smartctl.exe`, `git`, `7z`, `ffmpeg`, `tesseract.exe`, `ffprobe.exe`, `yara.exe`) live under `<exe_dir>\tools\`.
+- **Union over fragmentation:** brings disk analysis, deduplication, bulk renaming, folder/file diff, media/comic/font/ebook viewers, NVMe health diagnostics, hashing, Git, and NTFS utilities into **one** tabbed GPUI app rather than relying on many separate small programs.
+
+### Features Added on This Branch
+
+- **Disk Usage, Cleanup & Reporting**
+  - Animated multi-ring sunburst and pie visualizations with configurable entry limits and report output directory
+  - **`Excluded` tab & `Exclude` action** (footer + context menu) persisted in `config\disk_usage_excluded.json` with hidden-size summary and `Restore` / `Clear All`
+  - **Snapshot Growth Diff:** `Save Snapshot` (`config\snapshots\`) and `Compare Snapshot…` showing `+Delta Bytes`, `+Delta Files`, `New`, `Grew`, `Shrank`, and `Removed` subfolders
+  - **Empty Folder Removal** with `Move to Folder`, `Export CSV`, right-click open in new tab, and always-visible scrollbars
+  - **Folder Analyze & File Reporter (23 Reports)** incl. `Top Subfolders`, `Age Distribution`, `Long Paths (>240)`, `Links & Junctions`, and `NTFS Attributes`, with live row filtering, `100 | 500 | 1k | All` row limits, and `CSV / XLSX / HTML / PDF / JSON / MD / Export All` bundle export
+- **Duplicate Search & Deduplication**
+  - Parallel `fclones`-inspired hashing pipeline (size → prefix → 64 KB tail → full hash) with dynamic SSD/HDD threading
+  - `Scan List | Exclude List | Results` sub-tabs with glob, folder, extension, and size exclusions
+  - **Smart Select** rules (Position, Path, Age, Size, Name/Path length, Music Tag, Image Tag, and **Kept Lock** protection)
+  - Bottom Inspector (`File Preview`, `File Properties` incl. owner/hardlinks, `File Report` with CSV export)
+  - `Move Marked`, `Zip Marked`, and split `Delete Marked` (`Move to Recycle Bin` / `Delete Permanently`)
+- **Advanced Bulk Rename**
+  - Opened from the quick Bulk Rename dialog (`Advanced Bulk Rename →`) into a standalone tab pre-loaded with your selected items
+  - Rename Expert-style 4-quadrant UI (`Preview | Filter | Log`, live checkable preview table, `Actions:` stack, split `What to replace? | What to replace with?`)
+  - **19 stacked methods:** New Name (Tags), New Case, Remove/Crop (position & after/before string), Remove Pattern, Replace (literal/wildcards/regex/position), Add/Insert, Move Part, From List, List Replace (2-col table + UTF-8 repair), Trim, Renumber (numbers, `a-z`/`A-Z` letters, separate numbering for folders/file types), Swap, Change Extension, Random (CharSet/8-digit/Tick/GUID), Capture `<Temp>`, Use Date & Time, Use MP3/ID3v1 Tag, Use EXIF Info, and Use EPUB OPF Info
+  - Floating `+ Add Action ▾` menu, `+ Files…` / `+ Folder…` batch loader, `Export CSV`, real-time preview with conflict/warning detection, long-path (`\\?\`) support, `Rename / Copy / Move` modes, saved Profiles (`config\adv_rename_profile.json`), and persistent Undo/Redo (`config\adv_rename_history.json`)
+- **Clipboard Catcher & Paste Special** *(off by default)*
+  - Opt-in portable clipboard history (`config\clipboard_history.json` & `cache\clipboard\`) capturing text, URLs, code, file lists, and images when enabled
+  - Live search, type/pin/tag filter chips, heuristic secret/API-key masking with reveal toggle, ignored apps blocklist, offline text tools (Trim, Dedupe Lines, Sort A–Z, UPPER/lower, Strip Blank)
+  - Multi-select **Save Selected to Folder…**, copy back to Windows clipboard, **Clear Unpinned / Clear All**, and taskbar/tray menu entry (hidden when disabled)
+  - Configurable **Paste Special** defaults (`config\paste_special.json`): image format (`png` / `jpg` / `webp`), JPEG quality, text extension, ZIP compression level, readable backup timestamps, and snapshot toggle
+- **Folder & File Compare**
+  - VisualDiffer-style dual aligned panes (`Name | Size | Modified` with formatted `YYYY-MM-DD HH:MM` timestamps and color legend)
+  - Filter chips (`All | Only Mismatches | Only Matches | No Orphans | Only Orphans | Left Only | Right Only`)
+  - Automatic WinMerge-style **File-to-File Diff** when both paths are files (line-numbered Text Diff respecting `config\compare.json` rules + Binary Hex Diff fallback)
+- **Pure-Rust Drive Health (`nvme-cli` style)**
+  - Zero-access read-only NVMe diagnostics (no admin required, no external exe): Identify Controller (`0x01`), Identify Namespace / LBA Formats (`0x00`), Extended SMART/Health & Sensors 1–8 (`0x02`), Error Log (`0x01`), Firmware Slots (`0x03`), Device Self-Test Log (`0x06`), Power States, Critical Warning / OACS / ONCS decoders
+  - **`Copy JSON`** export, configurable `°C`/`°F`, warn/crit thresholds, per-log toggles (`config\drive_health.json`), and automatic `tools\smartctl.exe` fallback for SATA/USB drives
+- **Built-in Media, Font, Comic & Ebook Viewers**
+  - **Image Viewer** (ImageGlass-style): bottom metadata bar, scrollable thumbnail gallery strip (wheel-up = right, wheel-down = left), floating `‹`/`›` arrows, keyboard (`←`/`→`/`PageUp`/`PageDown`) & mouse drag/wheel zoom, rotate/flip/Save As, OCR button, `Info` EXIF panel, multi-frame WIC animation support
+  - **Font Viewer** (FontDrop!-style): specimen, waterfall preview (`12–64 px`), character table, 2-column OpenType table inspector (`name`, `head`, `OS/2`, `fvar`), `Languages & OT` coverage tab, and `Validation` tab
+  - **Comic & Ebook Reader** (`CBZ`/`CBR`/`CB7`/`CBT`/`EPUB`/`FB2`): single/double-page spread, Manga RTL, bookmarks, always-visible scrollbars
+- **Advanced Search & Document Search**
+  - Modes: `Standard`, `Query` (SQL-like with clickable inline autocomplete chips), `Document` (full-text search), and `Image` (pure-Rust 8×8 dHash similarity search inline)
+- **Productivity, Context Menu & File Operations**
+  - **Paste Special** submenu (subfolder/path/as, force Move/Copy/Backup, Shortcut/Hard Link/Symlink/Junction, Extracted/Zipped, Folder Structure, Text as Items/File, Image as PNG, Mark Cut/Copied, Restore Previous, Clear — excluding `Edit Clipboard…`)
+  - **Folders from a list** dialog with code-editor line-number gutter, **`Import from .txt…`**, and **`Import from Clipboard`**
+  - **Bulk Create Folders & Files** with line-number gutter
+  - **Batch Hash** with `TXT` (one per line) and `XLSX` export
+- **Git, Forensics, NTFS & Extra Tools**
+  - **Git Log / Graph & File History** (configurable via `config\git_tools.json`)
+  - **Permissions Reporter**, **Timestamps & Attributes**, **Folder Monitor**, **File Organizer**, **Split & Combine**, **NTFS Tools (ADS/`Zone.Identifier`, USN Journal, Volume Info, Per-Folder/File Fragmentation via `FSCTL_GET_RETRIEVAL_POINTERS` with LCN/sector ranges, and non-admin Bad Sector read verification)**, **Time Machine (VSS)**, **Hex Viewer**, **Timeline**, **Quick Triage**, and **File Locker**
+- **Build & Cache Maintenance**
+  - `scripts\clean-cache.ps1` cleans incremental build caches (`target\debug\incremental`, `target\release\incremental`, `examples`, `tmp`) while preserving compiled dependency libraries (`target\*\deps`, `target\*\build`)
+- **Workspace & Settings Improvements**
+  - Tool and Settings links open in a **new tab in the same window** (never overriding open tool tabs)
+  - Folder sidebar and empty global status bar auto-hide on `DiskUsage` and `Tool` tabs
+  - Full session restore for all `DiskUsage` and `Tool` tabs across restarts
+  - **Extra Feature** settings reorganized: **Additional Tools** moved to first position (fast in-process `PATH` check), **Folder & File Compare** and **Drive Health** split into separate pages
+  - Always-visible `ScrollbarMode::Always` overlays with properly clipped containers across tool views
+
+### Portability & Testing Note
+
+For isolated testing without touching personal data, launch with `RUSTYFILES_CONFIG_DIR=<empty folder>` and `RUSTYFILES_MULTI_INSTANCE=1`. Portable configurations are written to `<exe_dir>\config\` and optional helper binaries are discovered in `<exe_dir>\tools\` (or on `PATH`).
+
 ## Reference repositories (this branch)
 
 Additional features on the `folder-personal` branch take inspiration from or integrate optionally with these projects:
@@ -707,6 +776,7 @@ Additional features on the `folder-personal` branch take inspiration from or int
 - [FontDrop!](https://fontdrop.info) — Font viewer tab layout (specimen, character table, font info, variable font controls)
 - [linux-nvme/nvme-cli](https://github.com/linux-nvme/nvme-cli) — Pure-Rust read-only NVMe diagnostics in Drive Health (Identify Controller/Namespace, Error Log, Firmware Slots, Self-Test Log, Temperature Sensors & Power States via Windows `IOCTL_STORAGE_QUERY_PROPERTY`)
 - [morfredus/ant-renamer-qt](https://github.com/morfredus/ant-renamer-qt), [Advanced Renamer](https://www.advancedrenamer.com/user_guide/method_newname), [Rename Master](https://www.joejoesoft.com/cms/showpage.php?cid=108), and [Rename Expert](https://www.rename-expert.com/start.aspx) — Advanced Bulk Rename 4-quadrant UI, 15 stacked renaming methods, tags/meta-variables, profiles, long-path (`\\?\`) support, and persistent Undo
+- [mnardit/beetroot-releases](https://github.com/mnardit/beetroot-releases), [Dhahd/ClipPocket](https://github.com/Dhahd/ClipPocket), [peymanr34/clipboard-studio](https://github.com/peymanr34/clipboard-studio), [PasteBar/PasteBarApp](https://github.com/PasteBar/PasteBarApp), [xrelkd/clipcat](https://github.com/xrelkd/clipcat), [sabrogden/Ditto](https://github.com/sabrogden/Ditto), and [hluk/CopyQ](https://github.com/hluk/CopyQ) — Clipboard Catcher history, type detection, search, pins, tags, privacy masking, offline text tools, and quick retrieval
 
 ## Code signing policy
 

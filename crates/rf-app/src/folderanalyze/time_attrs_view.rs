@@ -66,6 +66,7 @@ pub struct TimeAttrsState {
     pub created_input: Option<Entity<InputState>>,
     pub accessed_input: Option<Entity<InputState>>,
     pub shift_input: Option<Entity<InputState>>,
+    pub list_scroll: ScrollHandle,
     config_dir: Option<PathBuf>,
 }
 
@@ -75,7 +76,7 @@ impl TimeAttrsState {
         let now = format_dt(win_ta::now_parts());
         Self {
             inputs: if inputs.is_empty() { vec![target] } else { inputs },
-            sub_tab: TimeAttrsSubTab::Changes,
+            sub_tab: TimeAttrsSubTab::FileList,
             mode: cfg.default_mode,
             apply_modified: cfg.default_apply_modified,
             apply_created: cfg.default_apply_created,
@@ -100,6 +101,7 @@ impl TimeAttrsState {
             created_input: None,
             accessed_input: None,
             shift_input: None,
+            list_scroll: ScrollHandle::new(),
             config_dir,
         }
     }
@@ -407,8 +409,8 @@ pub fn render_time_attrs<V: 'static>(
         .gap_1p5()
         .border_b_1()
         .border_color(p.divider)
-        .child(pill(("ta-st", 0), "Timestamps & Attributes".into(), state.sub_tab == TimeAttrsSubTab::Changes).on_click(cx.listener(move |v, _, _, cx| cb_s1(v, TimeAttrsSubTab::Changes, cx))))
-        .child(pill(("ta-st", 1), format!("File List ({})", state.inputs.len()), state.sub_tab == TimeAttrsSubTab::FileList).on_click(cx.listener(move |v, _, _, cx| cb_s2(v, TimeAttrsSubTab::FileList, cx))));
+        .child(pill(("ta-st", 0), format!("File List ({})", state.inputs.len()), state.sub_tab == TimeAttrsSubTab::FileList).on_click(cx.listener(move |v, _, _, cx| cb_s2(v, TimeAttrsSubTab::FileList, cx))))
+        .child(pill(("ta-st", 1), "Timestamps & Attributes".into(), state.sub_tab == TimeAttrsSubTab::Changes).on_click(cx.listener(move |v, _, _, cx| cb_s1(v, TimeAttrsSubTab::Changes, cx))));
 
     let body: AnyElement = match state.sub_tab {
         TimeAttrsSubTab::Changes => {
@@ -586,12 +588,15 @@ pub fn render_time_attrs<V: 'static>(
             let cb_af = on_add_files.clone();
             let cb_ad = on_add_folder.clone();
             let cb_cl = on_mutate.clone();
-            let mut rows = v_flex().id("ta-fl").flex_1().min_h_0().overflow_y_scroll().p_3().gap_1();
+            let mut rows = v_flex().id("ta-fl").track_scroll(&state.list_scroll).size_full().overflow_hidden().overflow_y_scroll().p_3().gap_1();
             if state.inputs.is_empty() {
                 rows = rows.child(div().text_sm().text_color(p.text_tertiary).child("No files or folders queued."));
             } else {
                 for (i, path) in state.inputs.iter().enumerate() {
                     let cb_rm = on_mutate.clone();
+                    let p_row = path.clone();
+                    let cb_rm_ctx = on_mutate.clone();
+                    let weak_ta = cx.entity().downgrade();
                     rows = rows.child(
                         h_flex()
                             .id(("ta-in", i))
@@ -602,6 +607,33 @@ pub fn render_time_attrs<V: 'static>(
                             .border_1()
                             .border_color(p.divider)
                             .bg(p.pressed)
+                            .hover(|s| s.bg(p.hover))
+                            .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                                use crate::fluent_menu::{self, Item, Menu, MenuIcon};
+                                use gpui_kit::assets::IconName as L;
+                                let p_open = p_row.clone();
+                                let p_tab = p_row.clone();
+                                let p_cp = p_row.display().to_string();
+                                let w = weak_ta.clone();
+                                let cb = cb_rm_ctx.clone();
+                                let items = vec![
+                                    Item::action("Open", MenuIcon::Lucide(L::SquareArrowOutUpRight), move |_, _| {
+                                        let _ = std::process::Command::new("explorer.exe").arg(&p_open).spawn();
+                                    }),
+                                    Item::action("Open Folder in New Tab", MenuIcon::Lucide(L::FolderOpen), move |window, cx| {
+                                        crate::workspace::open_path_select_in_tab(p_tab.clone(), window, cx);
+                                    }),
+                                    Item::Separator,
+                                    Item::action("Copy Path", MenuIcon::Lucide(L::Copy), move |_, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(p_cp.clone()));
+                                    }),
+                                    Item::action("Remove from Queue", MenuIcon::Lucide(L::Trash), move |_, cx| {
+                                        let cb_i = cb.clone();
+                                        let _ = w.update(cx, |v, cx| cb_i(v, Box::new(move |s| { if i < s.inputs.len() { s.inputs.remove(i); } }), cx));
+                                    }),
+                                ];
+                                fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+                            }))
                             .child(div().flex_1().min_w_0().text_xs().text_color(p.text).overflow_hidden().whitespace_nowrap().child(path.to_string_lossy().into_owned()))
                             .child(
                                 div()
@@ -629,9 +661,35 @@ pub fn render_time_attrs<V: 'static>(
                         .border_color(p.divider)
                         .child(btn("ta-fl-af", "+ Add Files", false).on_click(cx.listener(move |v, _, _, cx| cb_af(v, cx))))
                         .child(btn("ta-fl-ad", "+ Add Folder", false).on_click(cx.listener(move |v, _, _, cx| cb_ad(v, cx))))
-                        .child(btn("ta-fl-cl", "Clear", false).on_click(cx.listener(move |v, _, _, cx| cb_cl(v, Box::new(|s| s.inputs.clear()), cx)))),
+                        .child(btn("ta-fl-cl", "Clear", false).on_click(cx.listener(move |v, _, _, cx| cb_cl(v, Box::new(|s| s.inputs.clear()), cx))))
+                        .child({
+                            let paths_csv: Vec<String> = state.inputs.iter().map(|p| p.display().to_string()).collect();
+                            let base_csv = state.inputs.first().and_then(|p| if p.is_dir() { Some(p.clone()) } else { p.parent().map(|x| x.to_path_buf()) });
+                            btn("ta-fl-exp", "Export CSV", false).on_click(cx.listener(move |_, _, _, _| {
+                                let mut csv = String::from("Path\n");
+                                for s in &paths_csv {
+                                    csv.push_str(&format!("\"{}\"\n", s.replace('"', "\"\"")));
+                                }
+                                if let Some(dir) = &base_csv {
+                                    let _ = std::fs::write(dir.join("time_attrs_queue.csv"), csv);
+                                }
+                            }))
+                        }),
                 )
-                .child(rows)
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .child(rows)
+                        .child(
+                            gpui_kit::component::scroll::Scrollbar::vertical(&state.list_scroll)
+                                .id("ta-fl-scroll")
+                                .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                        ),
+                )
                 .into_any_element()
         }
     };

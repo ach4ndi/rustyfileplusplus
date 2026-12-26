@@ -95,6 +95,11 @@ pub enum Sub {
     ExtraNtfsTools,
     ExtraGlintSuite,
     ExtraDocSearch,
+    ExtraAdvSearch,
+    ExtraClipboardCatcher,
+    ExtraSearchPalette,
+    ExtraAdvRename,
+    ExtraBulkCreate,
     Performance,
     Admin,
     Developer,
@@ -149,7 +154,7 @@ const fn s(sub: Sub, cat: Cat, icon: L, name: &'static str, blurb: &'static str,
 }
 
 /// Every sub-page, in the order of its category's cards.
-pub static SUBS: [SubInfo; 70] = [
+pub static SUBS: [SubInfo; 75] = [
     s(Sub::GeneralLanguage, Cat::General, L::Languages, "Dil ve bölge", "Arayüzün dili, tarih ve boyut biçimi", true),
     s(Sub::GeneralStartup, Cat::General, L::Power, "Başlangıç", "Açılışta ne açılır, Windows ile başlatma, arka planda çalışma", true),
     s(Sub::GeneralOps, Cat::General, L::ListChecks, "İşlemler ve bildirimler", "Kopyalama ilerlemesi, bitince bildirim ve ses", true),
@@ -216,6 +221,11 @@ pub static SUBS: [SubInfo; 70] = [
     s(Sub::ExtraNtfsTools, Cat::ExtraFeature, L::Database, "NTFS Tools", "ADS & Zone.Identifier inspector (+ Unblock), USN Journal, and NTFS Volume Info", true),
     s(Sub::ExtraGlintSuite, Cat::ExtraFeature, L::ScanSearch, "Time Machine, Forensics & Locker", "Settings for Time Machine, Folder Sync, Disk Analyze UI, Hex/Triage, and File Locker", true),
     s(Sub::ExtraDocSearch, Cat::ExtraFeature, L::FileSearch, "Document Search & OCR", "Full-text PDF, Office, ODF, EPUB, HTML/MD, code search & optional OCR", true),
+    s(Sub::ExtraAdvSearch, Cat::ExtraFeature, L::Search, "Advanced Search", "Search modes, image hash methods, file type groups, columns, profiles & export", true),
+    s(Sub::ExtraClipboardCatcher, Cat::ExtraFeature, L::Clipboard, "Clipboard Catcher & Paste Special", "Opt-in clipboard history (off by default), privacy masking, and Paste Special defaults", true),
+    s(Sub::ExtraSearchPalette, Cat::ExtraFeature, L::Search, "Search Palette & Quick Search", "Trigram acceleration, cache auto-save, live preview, extended syntax & channels", true),
+    s(Sub::ExtraAdvRename, Cat::ExtraFeature, L::PencilLine, "Advanced Bulk Rename", "Default conflict policy, preview limit, profile auto-load & undo history", true),
+    s(Sub::ExtraBulkCreate, Cat::ExtraFeature, L::FolderPlus, "Create Folders & Files", "Default line-parsing mode (Auto / Folders / Files) and overwrite behavior", true),
     s(Sub::Performance, Cat::Advanced, L::Gauge, "Performans", "Performans bilgisi", true),
     s(Sub::Admin, Cat::Advanced, L::ShieldCheck, "Yönetici izinleri", "Yönetici izni gereken özellikler", true),
     s(Sub::Developer, Cat::Advanced, L::Code, "Geliştirici", "Düzenleyici, Git durumu", true),
@@ -308,6 +318,11 @@ pub fn from_old(page: Page) -> Place {
         Page::NtfsToolsSettings => Sub::ExtraNtfsTools,
         Page::GlintSuiteSettings => Sub::ExtraGlintSuite,
         Page::DocSearchSettings => Sub::ExtraDocSearch,
+        Page::AdvSearchSettings => Sub::ExtraAdvSearch,
+        Page::ClipboardCatcherSettings => Sub::ExtraClipboardCatcher,
+        Page::SearchPaletteSettings => Sub::ExtraSearchPalette,
+        Page::AdvRenameSettings => Sub::ExtraAdvRename,
+        Page::BulkCreateSettings => Sub::ExtraBulkCreate,
         Page::About => Sub::About,
     })
 }
@@ -424,6 +439,11 @@ pub fn arg_of(sub: Sub) -> &'static str {
         Sub::ExtraNtfsTools => "ntfstools",
         Sub::ExtraGlintSuite => "glintsuite",
         Sub::ExtraDocSearch => "docsearch",
+        Sub::ExtraAdvSearch => "advsearch",
+        Sub::ExtraClipboardCatcher => "clipboardcatcher",
+        Sub::ExtraSearchPalette => "searchpalette",
+        Sub::ExtraAdvRename => "advrename",
+        Sub::ExtraBulkCreate => "bulkcreate",
         Sub::Performance => "performance",
         Sub::Admin => "admin",
         Sub::Developer => "developer",

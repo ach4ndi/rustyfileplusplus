@@ -189,7 +189,7 @@ impl Default for CacheOptions {
     fn default() -> Self {
         Self {
             enabled: true,
-            max_entries: 4096,
+            max_entries: 0,
             min_file_kb: 50,
             persist_on_disk: true,
         }

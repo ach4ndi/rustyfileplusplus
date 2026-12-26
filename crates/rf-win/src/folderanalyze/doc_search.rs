@@ -123,7 +123,7 @@ pub fn search_documents(root: &Path, query_str: &str, filter_cat: DocCategory, c
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
-    let max_bytes = cfg.max_file_size_mb.max(1).saturating_mul(1024 * 1024);
+    let max_bytes = if cfg.max_file_size_mb == 0 { u64::MAX } else { cfg.max_file_size_mb.saturating_mul(1024 * 1024) };
 
     let mut hits = Vec::new();
     let mut visited = 0usize;

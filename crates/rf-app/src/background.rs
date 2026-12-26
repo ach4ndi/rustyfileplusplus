@@ -32,13 +32,23 @@ pub fn quitting() -> bool {
 }
 
 fn labels() -> rf_win::tray::Labels {
+    let cc_enabled = crate::settings::app_dir()
+        .as_deref()
+        .map(rf_core::folderanalyze::clipboard_catcher::ClipboardPrefs::load)
+        .is_some_and(|p| p.enabled);
     rf_win::tray::Labels {
         tooltip: "rustyfiles".into(),
         open: t!("rustyfiles'ı aç").into(),
         new_window: t!("Yeni pencere").into(),
         settings: t!("Ayarlar").into(),
+        clipboard_catcher: if cc_enabled { "Clipboard Catcher".into() } else { String::new() },
         quit: t!("Çıkış").into(),
     }
+}
+
+/// Re-applies tray menu labels (e.g. after toggling Clipboard Catcher on/off in Settings).
+pub fn refresh_tray_labels() {
+    rf_win::tray::show(labels());
 }
 
 /// Bu süreç DirectLook: rustyfiles'ın bildirim alanı simgesi gösterilmez (DirectLook'un kendisi var).
@@ -179,6 +189,12 @@ fn on_tray(e: rf_win::tray::TrayEvent, cx: &mut App) {
         }
         TrayEvent::Settings => {
             crate::workspace::show_settings(cx);
+        }
+        TrayEvent::ClipboardCatcher => {
+            let target = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+            if !crate::workspace::open_tool_in_front(rf_core::ToolKind::ClipboardCatcher, target, cx) {
+                crate::open_main_window(None, None, None, cx);
+            }
         }
         TrayEvent::Quit => quit_all(cx),
     }

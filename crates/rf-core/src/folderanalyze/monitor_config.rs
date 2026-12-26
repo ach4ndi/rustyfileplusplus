@@ -28,7 +28,7 @@ impl Default for FolderMonitorConfig {
             watch_modify: true,
             watch_remove: true,
             watch_rename: true,
-            max_events: 5000,
+            max_events: 0,
         }
     }
 }
@@ -50,5 +50,18 @@ impl FolderMonitorConfig {
         if let Ok(json) = serde_json::to_string_pretty(self) {
             let _ = std::fs::write(Self::file_path(config_dir), json);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_round_trips_json() {
+        let cfg = FolderMonitorConfig::default();
+        let json = serde_json::to_string(&cfg).unwrap();
+        let back: FolderMonitorConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), json);
     }
 }

@@ -74,6 +74,8 @@ pub struct GitViewState {
     pub loaded: bool,
     pub status_msg: Option<String>,
     pub error: Option<String>,
+    pub top_scroll: ScrollHandle,
+    pub diff_scroll: ScrollHandle,
 }
 
 impl GitViewState {
@@ -93,6 +95,8 @@ impl GitViewState {
             loaded: false,
             status_msg: None,
             error: None,
+            top_scroll: ScrollHandle::new(),
+            diff_scroll: ScrollHandle::new(),
         }
     }
 
@@ -126,12 +130,16 @@ impl GitViewState {
             .as_deref()
             .map(crate::folderanalyze::settings_page::GitToolsPrefs::load)
             .unwrap_or_default();
-        let max_n = git_prefs.max_commits.clamp(10, 5000).to_string();
         let mut args: Vec<&str> = vec!["log"];
         if git_prefs.show_graph {
             args.push("--graph");
         }
-        args.extend(["--all", "-n", &max_n, "--date=format:%Y/%m/%d %H:%M:%S"]);
+        let max_n = git_prefs.max_commits.to_string();
+        args.push("--all");
+        if git_prefs.max_commits > 0 {
+            args.extend(["-n", &max_n]);
+        }
+        args.push("--date=format:%Y/%m/%d %H:%M:%S");
         let pretty = format!("--pretty=format:{fmt}");
         args.push(&pretty);
         cmd.args(args);
@@ -463,14 +471,15 @@ pub fn render_git_view<V: 'static>(
 
     let mut top_list = v_flex()
         .id("gl-commits")
-        .flex_1()
-        .min_h_0()
-        .w_full()
+        .track_scroll(&state.top_scroll)
+        .size_full()
         .overflow_hidden()
         .overflow_y_scroll();
     for (i, c) in state.commits.iter().enumerate() {
         let on = i == state.selected_commit;
         let cb = on_commit.clone();
+        let sha_cp = c.short_sha.clone();
+        let subj_cp = c.subject.clone();
         top_list = top_list.child(
             h_flex()
                 .id(("gl-c", i))
@@ -484,6 +493,21 @@ pub fn render_git_view<V: 'static>(
                 .when(on, |d| d.bg(p.selection))
                 .when(!on, |d| d.hover(|s| s.bg(p.hover)))
                 .on_click(cx.listener(move |v, _, _, cx| cb(v, i, cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                    use crate::fluent_menu::{self, Item, Menu, MenuIcon};
+                    use gpui_kit::assets::IconName as L;
+                    let s1 = sha_cp.clone();
+                    let s2 = subj_cp.clone();
+                    let items = vec![
+                        Item::action("Copy Commit SHA", MenuIcon::Lucide(L::Hash), move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(s1.clone()));
+                        }),
+                        Item::action("Copy Commit Message", MenuIcon::Lucide(L::Copy), move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(s2.clone()));
+                        }),
+                    ];
+                    fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+                }))
                 .child(
                     h_flex()
                         .flex_1()
@@ -516,6 +540,8 @@ pub fn render_git_view<V: 'static>(
     for (i, f) in state.changed_files.iter().enumerate() {
         let on = i == state.selected_file;
         let cb = on_file.clone();
+        let f_rel = f.path.clone();
+        let f_full = state.repo_root.clone().unwrap_or_default().join(&f.path);
         files_pane = files_pane.child(
             h_flex()
                 .id(("gl-f", i))
@@ -528,6 +554,21 @@ pub fn render_git_view<V: 'static>(
                 .when(on, |d| d.bg(p.selection))
                 .when(!on, |d| d.hover(|s| s.bg(p.hover)))
                 .on_click(cx.listener(move |v, _, _, cx| cb(v, i, cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                    use crate::fluent_menu::{self, Item, Menu, MenuIcon};
+                    use gpui_kit::assets::IconName as L;
+                    let p_tab = f_full.clone();
+                    let p_cp = f_rel.clone();
+                    let items = vec![
+                        Item::action("Open Folder in New Tab", MenuIcon::Lucide(L::FolderOpen), move |window, cx| {
+                            crate::workspace::open_path_select_in_tab(p_tab.clone(), window, cx);
+                        }),
+                        Item::action("Copy Relative Path", MenuIcon::Lucide(L::Copy), move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(p_cp.clone()));
+                        }),
+                    ];
+                    fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+                }))
                 .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.accent).w(px(18.)).child(f.status.clone()))
                 .child(div().text_xs().text_color(p.text).flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(f.path.clone())),
         );
@@ -535,9 +576,8 @@ pub fn render_git_view<V: 'static>(
 
     let diff_pane = v_flex()
         .id("gl-diff")
-        .flex_1()
-        .min_w_0()
-        .h_full()
+        .track_scroll(&state.diff_scroll)
+        .size_full()
         .overflow_hidden()
         .overflow_y_scroll()
         .p_2()
@@ -547,7 +587,20 @@ pub fn render_git_view<V: 'static>(
         .size_full()
         .overflow_hidden()
         .child(header)
-        .child(top_list)
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .child(top_list)
+                .child(
+                    gpui_kit::component::scroll::Scrollbar::vertical(&state.top_scroll)
+                        .id("gl-commits-scroll")
+                        .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                ),
+        )
         .child(
             h_flex()
                 .h(px(280.))
@@ -558,7 +611,20 @@ pub fn render_git_view<V: 'static>(
                 .border_color(p.divider)
                 .overflow_hidden()
                 .child(files_pane)
-                .child(diff_pane),
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_hidden()
+                        .child(diff_pane)
+                        .child(
+                            gpui_kit::component::scroll::Scrollbar::vertical(&state.diff_scroll)
+                                .id("gl-diff-scroll")
+                                .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                        ),
+                ),
         )
         .into_any_element()
 }

@@ -31,6 +31,7 @@ pub fn tab_icon(kind: ToolKind) -> L {
         ToolKind::FileOrganizer => L::WandSparkles,
         ToolKind::BulkCreate => L::FolderPlus,
         ToolKind::AdvancedRename => L::PencilLine,
+        ToolKind::ClipboardCatcher => L::Clipboard,
         ToolKind::SplitCombine => L::Scissors,
         ToolKind::NtfsTools => L::Database,
         ToolKind::TimeMachine => L::Clock,
@@ -80,6 +81,8 @@ pub struct ToolTabView {
     bc_state: Option<crate::folderanalyze::bulk_create_view::BulkCreateState>,
     adv_rename_state: Option<crate::folderanalyze::adv_rename_view::AdvRenameState>,
     _ar_subs: Vec<Subscription>,
+    cc_state: Option<crate::folderanalyze::clipboard_catcher_view::ClipboardCatcherState>,
+    _cc_subs: Vec<Subscription>,
     _bc_sub: Option<Subscription>,
     sc_state: Option<crate::folderanalyze::split_combine_view::SplitCombineState>,
     _sc_poll_task: Option<Task<()>>,
@@ -152,6 +155,8 @@ impl ToolTabView {
             .then(|| crate::folderanalyze::bulk_create_view::BulkCreateState::new(target.clone()));
         let adv_rename_state = (kind == ToolKind::AdvancedRename)
             .then(|| crate::folderanalyze::adv_rename_view::AdvRenameState::new(target.clone()));
+        let cc_state = (kind == ToolKind::ClipboardCatcher)
+            .then(|| crate::folderanalyze::clipboard_catcher_view::ClipboardCatcherState::new(cfg_dir.clone()));
         let sc_state = (kind == ToolKind::SplitCombine).then(|| {
             let queued = crate::folderanalyze::split_combine_view::take_next_inputs();
             crate::folderanalyze::split_combine_view::SplitCombineState::new(target.clone(), queued, cfg_dir.clone())
@@ -169,7 +174,7 @@ impl ToolTabView {
         let fl_state = (kind == ToolKind::FileLocker)
             .then(|| crate::folderanalyze::file_locker_view::FileLockerState::new(target.clone()));
 
-        Self {
+        let ret = Self {
             kind,
             target: target.clone(),
             initial_target: target,
@@ -214,9 +219,242 @@ impl ToolTabView {
             fl_state,
             adv_rename_state,
             _ar_subs: Vec::new(),
+            cc_state,
+            _cc_subs: Vec::new(),
             focus_handle: cx.focus_handle(),
             focus_on_open: matches!(kind, ToolKind::ComicViewer | ToolKind::EpubViewer | ToolKind::ImageViewer),
+        };
+        if kind == ToolKind::ClipboardCatcher {
+            let weak = cx.entity().downgrade();
+            cx.spawn(async move |_, cx| {
+                loop {
+                    let delay_ms = weak
+                        .read_with(cx, |v, _| v.cc_state.as_ref().map(|s| s.prefs.poll_interval_ms.clamp(200, 5000)))
+                        .ok()
+                        .flatten();
+                    let Some(ms) = delay_ms else { break };
+                    cx.background_executor().timer(std::time::Duration::from_millis(ms)).await;
+                    let check = weak
+                        .read_with(cx, |v, _| {
+                            let st = v.cc_state.as_ref()?;
+                            if !st.prefs.enabled {
+                                return None;
+                            }
+                            let seq = rf_win::clipboard::sequence();
+                            if seq == st.last_seq {
+                                return None;
+                            }
+                            Some((seq, st.skip_next_seq, st.prefs.clone(), st.cfg_dir.clone()))
+                        })
+                        .ok()
+                        .flatten();
+                    let Some((seq, skip, prefs, cfg_dir)) = check else { continue };
+                    if skip {
+                        let _ = weak.update(cx, |v, _| {
+                            if let Some(st) = v.cc_state.as_mut() {
+                                st.last_seq = seq;
+                                st.skip_next_seq = false;
+                            }
+                        });
+                        continue;
+                    }
+                    let src_app = rf_win::clipboard::foreground_exe_name();
+                    if prefs.is_app_ignored(&src_app) {
+                        let _ = weak.update(cx, |v, _| {
+                            if let Some(st) = v.cc_state.as_mut() {
+                                st.last_seq = seq;
+                            }
+                        });
+                        continue;
+                    }
+                    let (tx, rx) = futures::channel::oneshot::channel();
+                    let cap_files = prefs.capture_files;
+                    let cap_text = prefs.capture_text;
+                    let cap_images = prefs.capture_images;
+                    rf_win::sta::run_clipboard(move |owner| {
+                        let files = if cap_files {
+                            rf_win::clipboard::get_files(owner).ok().flatten().map(|(p, _)| p)
+                        } else {
+                            None
+                        };
+                        if let Some(paths) = files {
+                            let _ = tx.send(Some((true, None, paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"))));
+                            return;
+                        }
+                        if cap_text || cap_images {
+                            if let Ok(Some(c)) = rf_win::clipboard::get_content(owner) {
+                                match c {
+                                    rf_win::clipboard::Content::Text(t) if cap_text => {
+                                        let _ = tx.send(Some((false, None, t)));
+                                        return;
+                                    }
+                                    rf_win::clipboard::Content::Png(b) if cap_images => {
+                                        let _ = tx.send(Some((false, Some(b), String::new())));
+                                        return;
+                                    }
+                                    rf_win::clipboard::Content::Rgba { w, h, rgba } if cap_images => {
+                                        let mut out = Vec::new();
+                                        if let Some(img) = image::RgbaImage::from_raw(w, h, rgba) {
+                                            let _ = image::DynamicImage::ImageRgba8(img)
+                                                .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png);
+                                        }
+                                        if !out.is_empty() {
+                                            let _ = tx.send(Some((false, Some(out), format!("{w}×{h}"))));
+                                            return;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        let _ = tx.send(None);
+                    });
+                    let captured = rx.await.ok().flatten();
+                    let entry = captured.map(|(is_files, img_bytes, text)| {
+                        use rf_core::folderanalyze::clipboard_catcher as cc;
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        let id = format!("{now}_{seq}");
+                        if let Some(bytes) = img_bytes {
+                            let hash = cc::fnv1a_hash(&bytes);
+                            let fname = format!("{id}.png");
+                            if let Some(dir) = &cfg_dir {
+                                let cdir = cc::image_cache_dir(dir);
+                                let _ = std::fs::create_dir_all(&cdir);
+                                let _ = std::fs::write(cdir.join(&fname), &bytes);
+                            }
+                            let label = if text.is_empty() { format!("{} bytes", bytes.len()) } else { text };
+                            cc::ClipboardEntry {
+                                id,
+                                kind: cc::ClipKind::Image,
+                                text: label,
+                                image_file: Some(fname),
+                                captured_at: now,
+                                source_app: src_app,
+                                pinned: false,
+                                tags: Vec::new(),
+                                is_secret: false,
+                                hash,
+                            }
+                        } else if is_files {
+                            let hash = cc::fnv1a_hash(text.as_bytes());
+                            cc::ClipboardEntry {
+                                id,
+                                kind: cc::ClipKind::FileList,
+                                text,
+                                image_file: None,
+                                captured_at: now,
+                                source_app: src_app,
+                                pinned: false,
+                                tags: Vec::new(),
+                                is_secret: false,
+                                hash,
+                            }
+                        } else {
+                            let kind = cc::detect_text_kind(&text);
+                            let is_secret = cc::looks_like_secret(&text);
+                            let hash = cc::fnv1a_hash(text.as_bytes());
+                            cc::ClipboardEntry {
+                                id,
+                                kind,
+                                text,
+                                image_file: None,
+                                captured_at: now,
+                                source_app: src_app,
+                                pinned: false,
+                                tags: Vec::new(),
+                                is_secret,
+                                hash,
+                            }
+                        }
+                    });
+                    let _ = weak.update(cx, |v, cx| {
+                        if let Some(st) = v.cc_state.as_mut() {
+                            st.last_seq = seq;
+                            if let Some(e) = entry {
+                                st.push_captured(e);
+                                cx.notify();
+                            }
+                        }
+                    });
+                }
+            }).detach();
         }
+        ret
+    }
+
+    pub fn handle_comic_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some(s) = self.comic_state.as_mut() else { return false };
+        let key = ev.keystroke.key.as_str();
+        let m = &ev.keystroke.modifiers;
+        if m.alt || m.platform {
+            return false;
+        }
+        use rf_core::folderanalyze::media_config::{ComicFitMode, ComicLayoutMode, ReadingDirection};
+        let mut handled = true;
+        match key {
+            "right" | "d" if !m.control => s.step_visual(1),
+            "left" | "a" if !m.control => s.step_visual(-1),
+            "pagedown" => s.step_page(1),
+            "pageup" | "backspace" => s.step_page(-1),
+            "space" => s.step_page(if m.shift { -1 } else { 1 }),
+            "home" => s.set_page(0),
+            "end" => s.set_page(s.pages.len().saturating_sub(1)),
+            "b" if !m.control => s.toggle_bookmark(),
+            "g" if !m.control => { s.show_sidebar = !s.show_sidebar; s.save_prefs(); }
+            "s" | "p" if !m.control => {
+                s.layout_mode = if s.layout_mode == ComicLayoutMode::SinglePage { ComicLayoutMode::DoublePage } else { ComicLayoutMode::SinglePage };
+                s.loaded_key = None;
+                s.save_prefs();
+            }
+            "r" if !m.control => {
+                s.direction = if s.direction == ReadingDirection::LeftToRight { ReadingDirection::RightToLeft } else { ReadingDirection::LeftToRight };
+                s.save_prefs();
+            }
+            "1" => { s.fit_mode = ComicFitMode::FitPage; s.save_prefs(); }
+            "2" => { s.fit_mode = ComicFitMode::FitWidth; s.save_prefs(); }
+            "3" => { s.fit_mode = ComicFitMode::FitHeight; s.save_prefs(); }
+            "0" => { s.fit_mode = ComicFitMode::Actual; s.save_prefs(); }
+            "+" | "=" => { s.zoom = (s.zoom * 1.15).clamp(0.25, 4.0); }
+            "-" | "_" => { s.zoom = (s.zoom / 1.15).clamp(0.25, 4.0); }
+            _ => handled = false,
+        }
+        if handled {
+            cx.notify();
+        }
+        handled
+    }
+
+    pub fn handle_epub_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some(s) = self.epub_state.as_mut() else { return false };
+        let key = ev.keystroke.key.as_str();
+        let m = &ev.keystroke.modifiers;
+        if m.alt || m.platform {
+            return false;
+        }
+        let mut handled = true;
+        match key {
+            "right" | "]" if !m.control => s.set_chapter(s.chapter_index.saturating_add(1)),
+            "left" | "[" if !m.control => s.set_chapter(s.chapter_index.saturating_sub(1)),
+            "pagedown" => s.scroll_by(-420.0),
+            "pageup" => s.scroll_by(420.0),
+            "space" => s.scroll_by(if m.shift { 420.0 } else { -420.0 }),
+            "down" => s.scroll_by(-80.0),
+            "up" => s.scroll_by(80.0),
+            "home" => s.scroll_to_top(),
+            "end" => s.scroll_to_bottom(),
+            "t" if !m.control => { s.show_sidebar = !s.show_sidebar; s.save_prefs(); }
+            "b" if !m.control => s.toggle_bookmark(),
+            "+" | "=" if m.control => { s.font_size = (s.font_size + 2).min(36); s.save_prefs(); }
+            "-" | "_" if m.control => { s.font_size = s.font_size.saturating_sub(2).max(10); s.save_prefs(); }
+            _ => handled = false,
+        }
+        if handled {
+            cx.notify();
+        }
+        handled
     }
 
     fn on_comic_key(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -635,6 +873,13 @@ impl Render for ToolTabView {
                     },
                     |v: &mut Self, cx| v.browse_compare_side(true, cx),
                     |v: &mut Self, cx| v.browse_compare_side(false, cx),
+                    |v: &mut Self, lp, rp, cx| {
+                        if let Some(c) = v.compare_state.as_mut() {
+                            c.set_left(lp);
+                            c.set_right(rp);
+                            cx.notify();
+                        }
+                    },
                 )
             }
             ToolKind::FontViewer => {
@@ -782,6 +1027,12 @@ impl Render for ToolTabView {
                             cx.notify();
                         }
                     },
+                    |v: &mut Self, f, cx| {
+                        if let Some(s) = v.comic_state.as_mut() {
+                            f(s);
+                            cx.notify();
+                        }
+                    },
                 );
                 div()
                     .size_full()
@@ -817,6 +1068,36 @@ impl Render for ToolTabView {
                 }
                 if let Some(es) = self.epub_state.as_mut() {
                     es.ensure_loaded();
+                }
+                if self.epub_state.as_ref().is_some_and(|es| es.search_input.is_none()) {
+                    use gpui_kit::component::input::{InputEvent, InputState};
+                    let si = cx.new(|cx| InputState::new(window, cx).placeholder("Search in chapter…"));
+                    let ni = cx.new(|cx| InputState::new(window, cx).placeholder("Add note…"));
+                    let sub_s = cx.subscribe_in(&si, window, |v: &mut Self, inp, ev: &InputEvent, _, cx| {
+                        if matches!(ev, InputEvent::Change) {
+                            let val = inp.read(cx).value().to_string();
+                            if let Some(s) = v.epub_state.as_mut() {
+                                s.search_query = val;
+                                s.run_search();
+                                cx.notify();
+                            }
+                        }
+                    });
+                    let sub_n = cx.subscribe_in(&ni, window, |v: &mut Self, inp, ev: &InputEvent, _, cx| {
+                        if matches!(ev, InputEvent::Change) {
+                            let val = inp.read(cx).value().to_string();
+                            if let Some(s) = v.epub_state.as_mut() {
+                                s.note_draft = val;
+                                cx.notify();
+                            }
+                        }
+                    });
+                    if let Some(s) = self.epub_state.as_mut() {
+                        s.search_input = Some(si);
+                        s.note_input = Some(ni);
+                    }
+                    sub_s.detach();
+                    sub_n.detach();
                 }
                 let fh = self.focus_handle.clone();
                 let es = self.epub_state.as_ref().unwrap();
@@ -857,6 +1138,12 @@ impl Render for ToolTabView {
                     |v: &mut Self, lt, cx| {
                         if let Some(s) = v.epub_state.as_mut() {
                             s.left_tab = lt;
+                            cx.notify();
+                        }
+                    },
+                    |v: &mut Self, f, cx| {
+                        if let Some(s) = v.epub_state.as_mut() {
+                            f(s);
                             cx.notify();
                         }
                     },
@@ -1321,6 +1608,33 @@ impl Render for ToolTabView {
                             st.results = hits;
                             st.searched = true;
                             st.status = status;
+                            cx.notify();
+                        }
+                    },
+                    |v: &mut Self, cx| {
+                        if let Some(st) = v.adv_search_state.as_mut() {
+                            st.options_collapsed = !st.options_collapsed;
+                            cx.notify();
+                        }
+                    },
+                    |v: &mut Self, method, dist, cx| {
+                        if let Some(st) = v.adv_search_state.as_mut() {
+                            st.image_method = method;
+                            st.image_max_distance = dist;
+                            st.save_last();
+                            if let Some(dir) = crate::settings::app_dir() {
+                                let mut prefs = crate::folderanalyze::settings_page::AdvSearchPrefs::load(&dir);
+                                prefs.default_image_method = format!("{method:?}");
+                                prefs.image_max_distance = dist;
+                                prefs.save(&dir);
+                            }
+                            cx.notify();
+                        }
+                    },
+                    |v: &mut Self, f, cx| {
+                        if let Some(st) = v.adv_search_state.as_mut() {
+                            f(st);
+                            st.save_last();
                             cx.notify();
                         }
                     },
@@ -2021,6 +2335,13 @@ impl Render for ToolTabView {
                 if let Some(ns) = self.ntfs_state.as_mut() {
                     ns.ensure_loaded();
                 }
+                if self.ntfs_state.as_ref().is_some_and(|ns| ns.scanning) {
+                    cx.spawn(async move |weak, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(180)).await;
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                }
                 let ns = self.ntfs_state.as_ref().unwrap();
                 crate::folderanalyze::ntfs_tools_view::render_ntfs_tools(
                     ns,
@@ -2039,6 +2360,8 @@ impl Render for ToolTabView {
                                 crate::folderanalyze::ntfs_tools_view::NtfsTab::Streams => s.reload_streams(),
                                 crate::folderanalyze::ntfs_tools_view::NtfsTab::UsnJournal => s.reload_usn(),
                                 crate::folderanalyze::ntfs_tools_view::NtfsTab::VolumeInfo => s.reload_volume(),
+                                crate::folderanalyze::ntfs_tools_view::NtfsTab::Fragmentation => s.start_frag_scan(),
+                                crate::folderanalyze::ntfs_tools_view::NtfsTab::BadSectors => s.start_bad_sector_scan(),
                             }
                             cx.notify();
                         }
@@ -2048,6 +2371,37 @@ impl Render for ToolTabView {
                             s.unblock_at(idx);
                             cx.notify();
                         }
+                    },
+                    |v: &mut Self, f, cx| {
+                        if let Some(s) = v.ntfs_state.as_mut() {
+                            f(s);
+                            cx.notify();
+                        }
+                    },
+                    |_v: &mut Self, pick_dir, cx| {
+                        let rx = cx.prompt_for_paths(PathPromptOptions {
+                            files: !pick_dir,
+                            directories: pick_dir,
+                            multiple: !pick_dir,
+                            prompt: Some(if pick_dir { "Pick folder to scan".into() } else { "Pick file(s) to scan".into() }),
+                        });
+                        cx.spawn(async move |this, cx| {
+                            if let Ok(Ok(Some(paths))) = rx.await {
+                                if !paths.is_empty() {
+                                    let _ = this.update(cx, |v, cx| {
+                                        if let Some(s) = v.ntfs_state.as_mut() {
+                                            s.target = paths[0].clone();
+                                            s.batch_targets = paths;
+                                            s.frag_loaded = false;
+                                            s.bad_loaded = false;
+                                            s.ensure_loaded();
+                                            cx.notify();
+                                        }
+                                    });
+                                }
+                            }
+                        })
+                        .detach();
                     },
                 )
             }
@@ -2150,6 +2504,65 @@ impl Render for ToolTabView {
                     s, &p, cx,
                     |v: &mut Self, f, cx| {
                         if let Some(st) = v.adv_rename_state.as_mut() {
+                            f(st);
+                            cx.notify();
+                        }
+                    },
+                )
+            }
+            ToolKind::ClipboardCatcher => {
+                let need_inputs = self.cc_state.as_ref().is_some_and(|s| s.search_input.is_none());
+                if need_inputs {
+                    use gpui_kit::component::input::{InputEvent, InputState};
+                    let si = cx.new(|cx| InputState::new(window, cx).placeholder("Search history, tag, app…"));
+                    let ti = cx.new(|cx| InputState::new(window, cx).placeholder("tag1, tag2"));
+                    let sub_s = cx.subscribe_in(&si, window, |v: &mut Self, inp, ev: &InputEvent, _, cx| {
+                        if matches!(ev, InputEvent::Change) {
+                            let val = inp.read(cx).value().to_string();
+                            if let Some(st) = v.cc_state.as_mut() {
+                                st.search = val;
+                                cx.notify();
+                            }
+                        }
+                    });
+                    let sub_t = cx.subscribe_in(&ti, window, |v: &mut Self, inp, ev: &InputEvent, _, cx| {
+                        if matches!(ev, InputEvent::Change) {
+                            let val = inp.read(cx).value().to_string();
+                            if let Some(st) = v.cc_state.as_mut() {
+                                st.set_active_tags(&val);
+                                cx.notify();
+                            }
+                        }
+                    });
+                    if let Some(st) = self.cc_state.as_mut() {
+                        st.search_input = Some(si);
+                        st.tag_input = Some(ti);
+                    }
+                    self._cc_subs.extend([sub_s, sub_t]);
+                }
+                let need_sync = self.cc_state.as_ref().is_some_and(|s| s.tag_synced_id != s.active_id);
+                if need_sync {
+                    if let Some(st) = self.cc_state.as_mut() {
+                        let tags_s = st
+                            .active_id
+                            .as_ref()
+                            .and_then(|aid| st.entries.iter().find(|e| &e.id == aid))
+                            .map(|e| e.tags.join(", "))
+                            .unwrap_or_default();
+                        let ti = st.tag_input.clone();
+                        st.tag_synced_id = st.active_id.clone();
+                        if let Some(t) = ti {
+                            t.update(cx, |s, cx| s.set_value(tags_s, window, cx));
+                        }
+                    }
+                }
+                let s = self.cc_state.as_ref().unwrap();
+                crate::folderanalyze::clipboard_catcher_view::render_clipboard_catcher(
+                    s,
+                    &p,
+                    cx,
+                    |v: &mut Self, f, cx| {
+                        if let Some(st) = v.cc_state.as_mut() {
                             f(st);
                             cx.notify();
                         }

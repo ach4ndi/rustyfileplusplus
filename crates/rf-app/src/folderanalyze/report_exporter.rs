@@ -116,8 +116,108 @@ pub fn export_report_to_dir(
             let pdf = build_pdf(rows, kind, root_path, &perms, &cfg);
             std::fs::write(&path, pdf).map_err(|e| e.to_string())?;
         }
+        ExportFormat::Json => {
+            let json = build_json(rows, kind, root_path, &cfg);
+            std::fs::write(&path, json).map_err(|e| e.to_string())?;
+        }
+        ExportFormat::Markdown => {
+            let md = build_markdown(rows, kind, root_path, &cfg);
+            std::fs::write(&path, md).map_err(|e| e.to_string())?;
+        }
     }
     Ok(path)
+}
+
+/// Export all 23 built-in `ReportKind`s as CSV + an `index.html` summary into `out_dir`.
+pub fn export_all_reports_to_dir(
+    t: &rf_win::diskusage::DiskTree,
+    cur: u32,
+    metric: rf_win::diskusage::Metric,
+    classifier: &std::sync::Arc<rf_core::classify::Classifier>,
+    excluded: &[PathBuf],
+    root_path: &Path,
+    out_dir: &Path,
+) -> Result<PathBuf, String> {
+    let app_dir = crate::settings::app_dir().ok_or_else(|| "Config directory unavailable.".to_string())?;
+    let cfg = ReportExportConfig::load(&app_dir);
+    let bundle_dir = out_dir.join(format!("bundle_{}", chrono::Local::now().format("%Y%m%d_%H%M%S")));
+    std::fs::create_dir_all(&bundle_dir).map_err(|e| format!("Could not create bundle folder: {e}"))?;
+    let mut index_rows = String::new();
+    for kind in ReportKind::ALL {
+        let rep = super::reporter::build_report(t, cur, metric, kind, classifier, excluded, None);
+        let file = format!("report_{}.csv", kind.csv_name());
+        let csv = build_csv(limited_rows(&rep.rows, &cfg), kind, root_path, &[], &cfg);
+        let _ = std::fs::write(bundle_dir.join(&file), csv);
+        index_rows.push_str(&format!(
+            "<tr><td><a href=\"{file}\">{}</a></td><td>{}</td><td>{}</td></tr>\n",
+            kind.label(),
+            rep.rows.len(),
+            format::size(rep.total_size),
+        ));
+    }
+    let idx_html = format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{} — All Reports</title><style>body{{font-family:Segoe UI,sans-serif;background:#181a1f;color:#e5e7eb;padding:24px}}table{{border-collapse:collapse;width:100%;max-width:860px}}th,td{{padding:8px 12px;border-bottom:1px solid #2d323b;text-align:left}}a{{color:#60a5fa}}</style></head><body><h2>{} — All Reports Bundle</h2><p>Root: {} | Generated: {}</p><table><thead><tr><th>Report</th><th>Entries</th><th>Total Size</th></tr></thead><tbody>{}</tbody></table></body></html>",
+        cfg.report_title,
+        cfg.report_title,
+        root_path.display(),
+        generated_at(),
+        index_rows
+    );
+    std::fs::write(bundle_dir.join("index.html"), idx_html).map_err(|e| e.to_string())?;
+    Ok(bundle_dir)
+}
+
+pub fn build_json(rows: &[ReportRow], kind: ReportKind, root_path: &Path, cfg: &ReportExportConfig) -> String {
+    let total_sz: u64 = rows.iter().map(|r| r.size).sum();
+    let total_al: u64 = rows.iter().map(|r| r.allocated).sum();
+    let items: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "name": r.name,
+                "safety": r.safety,
+                "size": r.size,
+                "allocated": r.allocated,
+                "detail": r.detail,
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&serde_json::json!({
+        "title": cfg.report_title,
+        "report": kind.label(),
+        "root": root_path.display().to_string(),
+        "generated_at": generated_at(),
+        "entries": rows.len(),
+        "total_size": total_sz,
+        "total_allocated": total_al,
+        "rows": items,
+    }))
+    .unwrap_or_else(|_| "{}".into())
+}
+
+pub fn build_markdown(rows: &[ReportRow], kind: ReportKind, root_path: &Path, cfg: &ReportExportConfig) -> String {
+    let total_sz: u64 = rows.iter().map(|r| r.size).sum();
+    let mut out = format!(
+        "# {} — {}\n\n- **Root:** `{}`\n- **Generated:** {}\n- **Entries:** {} ({})\n\n| Name | Safety | Size | Allocated | Detail |\n| :--- | :---: | ---: | ---: | :--- |\n",
+        cfg.report_title,
+        kind.label(),
+        root_path.display(),
+        generated_at(),
+        rows.len(),
+        format::size(total_sz),
+    );
+    for r in rows {
+        let esc_md = |s: &str| s.replace('|', "\\|");
+        out.push_str(&format!(
+            "| {} | {} | {} | {} | {} |\n",
+            esc_md(&r.name),
+            r.safety,
+            format::size(r.size),
+            format::size(r.allocated),
+            esc_md(&r.detail),
+        ));
+    }
+    out
 }
 
 fn csv_esc(s: &str) -> String {
@@ -481,5 +581,9 @@ mod tests {
         assert!(html.contains("<table>") && html.contains("alpha.bin"));
         let pdf = build_pdf(&rows, ReportKind::LargestFiles, root, &[], &cfg);
         assert!(pdf.starts_with(b"%PDF-1.4") && pdf.ends_with(b"%%EOF\n"));
+        let json = build_json(&rows, ReportKind::LargestFiles, root, &cfg);
+        assert!(json.contains("\"alpha.bin\"") && json.contains("\"total_size\""));
+        let md = build_markdown(&rows, ReportKind::LargestFiles, root, &cfg);
+        assert!(md.contains("| alpha.bin |"));
     }
 }

@@ -151,10 +151,17 @@ pub fn render_health<V: 'static>(
         .child(chip("hl-cur", format!("Current ({current_drive})"), false, cx))
         .child(chip("hl-all", "All Drives".into(), true, cx));
 
+    let health_scroll = {
+        thread_local! {
+            static SCROLL: ScrollHandle = ScrollHandle::new();
+        }
+        SCROLL.with(|s| s.clone())
+    };
     let mut body = v_flex()
         .id("fa-health")
-        .flex_1()
-        .min_h_0()
+        .track_scroll(&health_scroll)
+        .size_full()
+        .overflow_hidden()
         .overflow_y_scroll()
         .p_4()
         .gap_3();
@@ -573,5 +580,16 @@ pub fn render_health<V: 'static>(
         }
     }
 
-    v_flex().size_full().overflow_hidden().child(sub_bar).child(body).into_any_element()
+    v_flex()
+        .size_full()
+        .overflow_hidden()
+        .child(sub_bar)
+        .child(
+            div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(body).child(
+                gpui_kit::component::scroll::Scrollbar::vertical(&health_scroll)
+                    .id("fa-health-scroll")
+                    .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+            ),
+        )
+        .into_any_element()
 }

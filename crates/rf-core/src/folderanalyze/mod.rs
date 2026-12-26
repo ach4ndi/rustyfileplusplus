@@ -3,6 +3,7 @@
 
 pub mod adv_rename;
 pub mod adv_search;
+pub mod clipboard_catcher;
 pub mod disk_usage_config;
 pub mod doc_search;
 pub mod dupes_config;

@@ -9138,14 +9138,15 @@ impl FolderView {
         // Check Extra Feature internal viewers first (Comic, EPUB) so `.cbz`/`.cbr`/`.cb7`/`.epub`
         // open in their dedicated tabs instead of being browsed as plain archive folders.
         if !e.is_dir() && !self.picking {
-            // Custom portable File Associations (XYplorer-style `ext;ext>program.exe`).
+            // Custom portable File Associations (XYplorer-style `ext;ext>program.exe [args]`).
             if let Some(cfg_dir) = crate::settings::app_dir() {
                 let assoc = rf_core::folderanalyze::file_assoc::FileAssocConfig::load(&cfg_dir);
                 let base_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
-                if let Some(prog) = assoc.match_program(&path, base_dir.as_deref()) {
-                    let target = path.clone();
+                if let Some((prog, args)) = assoc.resolve_launch(&path, base_dir.as_deref(), Some(&cfg_dir)) {
                     std::thread::spawn(move || {
-                        let _ = std::process::Command::new(prog).arg(target).spawn();
+                        if let Err(e) = std::process::Command::new(&prog).args(&args).spawn() {
+                            log::warn!("Custom file association failed to launch {}: {e}", prog.display());
+                        }
                     });
                     return;
                 }

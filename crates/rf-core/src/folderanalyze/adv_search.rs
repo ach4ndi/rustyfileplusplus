@@ -407,6 +407,7 @@ pub struct DateRangeSpec {
 #[derive(Clone)]
 pub struct AdvSearchQuery {
     pub root: PathBuf,
+    pub extra_roots: Vec<PathBuf>,
     // Applied filter switches (right-hand summary column)
     pub use_name: bool,
     pub use_size: bool,
@@ -484,6 +485,7 @@ impl AdvSearchQuery {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
+            extra_roots: Vec::new(),
             use_name: true,
             use_size: false,
             use_date: false,
@@ -726,15 +728,23 @@ pub fn run_search(query: &AdvSearchQuery) -> Vec<AdvSearchHit> {
     } else {
         None
     };
-    let mut stack = vec![(query.root.clone(), 0u32)];
+    let mut stack = Vec::new();
+    let mut seen_roots = std::collections::HashSet::new();
+    for r in std::iter::once(&query.root).chain(query.extra_roots.iter()) {
+        if seen_roots.insert(r.clone()) {
+            stack.push((r.clone(), 0u32));
+        }
+    }
+    let mut seen_hits = std::collections::HashSet::new();
     while let Some((dir, depth)) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for ent in rd.flatten() {
             visited += 1;
-            if visited > 25_000 || hits.len() >= 5_000 {
-                return hits;
-            }
+            let _ = visited;
             let p = ent.path();
+            if !seen_hits.insert(p.clone()) {
+                continue;
+            }
             if is_excluded(query, &p) {
                 continue;
             }

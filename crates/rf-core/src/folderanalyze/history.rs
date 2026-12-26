@@ -105,3 +105,21 @@ impl DiskHistory {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_and_forecast_work() {
+        let mut h = DiskHistory::default();
+        assert!(h.forecast("C:").is_none());
+        let list = h.drives.entry("C:".into()).or_default();
+        list.push(DriveSample { epoch_secs: 0, total_bytes: 1_000_000_000, free_bytes: 500_000_000 });
+        list.push(DriveSample { epoch_secs: 86_400 * 5, total_bytes: 1_000_000_000, free_bytes: 400_000_000 });
+        let fc = h.forecast("C:").unwrap();
+        assert_eq!(fc.sample_count, 2);
+        assert_eq!(fc.delta_used_bytes, 100_000_000);
+        assert_eq!(fc.days_until_full, Some(20));
+    }
+}

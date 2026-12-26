@@ -69,10 +69,15 @@ pub enum Page {
     NtfsToolsSettings,
     GlintSuiteSettings,
     DocSearchSettings,
+    AdvSearchSettings,
+    ClipboardCatcherSettings,
+    SearchPaletteSettings,
+    AdvRenameSettings,
+    BulkCreateSettings,
     About,
 }
 
-const PAGES: [(Page, L, &str); 40] = [
+const PAGES: [(Page, L, &str); 45] = [
     (Page::General, L::Settings, "Genel"),
     (Page::Appearance, L::Palette, "Görünüm"),
     (Page::Dock, L::PanelBottom, "Dock"),
@@ -112,6 +117,11 @@ const PAGES: [(Page, L, &str); 40] = [
     (Page::NtfsToolsSettings, L::Database, "NTFS Tools"),
     (Page::GlintSuiteSettings, L::ScanSearch, "Time Machine, Forensics & Locker"),
     (Page::DocSearchSettings, L::FileSearch, "Document Search & OCR"),
+    (Page::AdvSearchSettings, L::Search, "Advanced Search"),
+    (Page::ClipboardCatcherSettings, L::Clipboard, "Clipboard Catcher & Paste Special"),
+    (Page::SearchPaletteSettings, L::Search, "Search Palette & Quick Search"),
+    (Page::AdvRenameSettings, L::PencilLine, "Advanced Bulk Rename"),
+    (Page::BulkCreateSettings, L::FolderPlus, "Create Folders & Files"),
     (Page::About, L::Info, "Hakkında"),
 ];
 
@@ -669,6 +679,11 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
         Page::NtfsToolsSettings => crate::folderanalyze::settings_page::ntfs_tools_page(p, cx),
         Page::GlintSuiteSettings => crate::folderanalyze::settings_page::glint_suite_page(p, cx),
         Page::DocSearchSettings => crate::folderanalyze::settings_page::doc_search_page(p, cx),
+        Page::AdvSearchSettings => crate::folderanalyze::settings_page::adv_search_page(p, cx),
+        Page::ClipboardCatcherSettings => crate::folderanalyze::settings_page::clipboard_catcher_page(p, cx),
+        Page::SearchPaletteSettings => crate::folderanalyze::settings_page::search_palette_page(p, cx),
+        Page::AdvRenameSettings => crate::folderanalyze::settings_page::adv_rename_page(p, cx),
+        Page::BulkCreateSettings => crate::folderanalyze::settings_page::bulk_create_page(p, cx),
         Page::About => about(p, cx),
     }
 }

@@ -99,6 +99,7 @@ pub struct BatchHashState {
     pub verify_text: String,
     pub verify_input: Option<Entity<InputState>>,
     pub notice: Option<String>,
+    pub scroll: ScrollHandle,
     config_dir: Option<PathBuf>,
     cancel_flag: Arc<AtomicBool>,
     pause_flag: Arc<AtomicBool>,
@@ -203,6 +204,7 @@ impl BatchHashState {
             verify_text: String::new(),
             verify_input: None,
             notice: None,
+            scroll: ScrollHandle::new(),
             config_dir,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             pause_flag: Arc::new(AtomicBool::new(false)),
@@ -663,7 +665,7 @@ pub fn render_batch_hash<V: 'static>(
             }
 
             let expected = state.verify_text.trim().to_string();
-            let mut rows_el = v_flex().id("bh-rows").flex_1().min_h_0().overflow_hidden().overflow_y_scroll();
+            let mut rows_el = v_flex().id("bh-rows").track_scroll(&state.scroll).size_full().overflow_hidden().overflow_y_scroll();
             if state.rows.is_empty() {
                 rows_el = rows_el.child(div().p_6().text_sm().text_color(p.text_tertiary).child("No files queued yet. Use + Files / + Folder or click Hash Now."));
             } else {
@@ -685,6 +687,8 @@ pub fn render_batch_hash<V: 'static>(
                         RowStatus::Hashing => p.accent,
                         _ => p.text_tertiary,
                     };
+                    let row_path = row.path.clone();
+                    let row_display = row.display.clone();
                     let mut r_el = h_flex()
                         .id(("bh-row", ri))
                         .px_3()
@@ -696,6 +700,30 @@ pub fn render_batch_hash<V: 'static>(
                         .when(is_match, |d| d.bg(rgba(0x22c55e22)))
                         .when(is_mismatch, |d| d.bg(rgba(0xef444418)))
                         .hover(|s| s.bg(p.hover))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                            use crate::fluent_menu::{self, Item, Menu, MenuIcon};
+                            use gpui_kit::assets::IconName as L;
+                            let p_open = row_path.clone();
+                            let p_tab = row_path.clone();
+                            let p_cp = row_path.display().to_string();
+                            let p_nm = row_display.clone();
+                            let items = vec![
+                                Item::action("Open", MenuIcon::Lucide(L::SquareArrowOutUpRight), move |_, _| {
+                                    let _ = std::process::Command::new("explorer.exe").arg(&p_open).spawn();
+                                }),
+                                Item::action("Open Folder in New Tab", MenuIcon::Lucide(L::FolderOpen), move |window, cx| {
+                                    crate::workspace::open_path_select_in_tab(p_tab.clone(), window, cx);
+                                }),
+                                Item::Separator,
+                                Item::action("Copy Path", MenuIcon::Lucide(L::Copy), move |_, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(p_cp.clone()));
+                                }),
+                                Item::action("Copy Name", MenuIcon::Lucide(L::FileText), move |_, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(p_nm.clone()));
+                                }),
+                            ];
+                            fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+                        }))
                         .child(div().w(px(260.)).flex_shrink_0().text_xs().text_color(p.text).overflow_hidden().whitespace_nowrap().child(row.display.clone()))
                         .child(div().w(px(74.)).flex_shrink_0().text_xs().text_color(p.text_secondary).child(format::size(row.size)))
                         .child(div().w(px(66.)).flex_shrink_0().text_xs().text_color(status_color).child(status_label));
@@ -728,7 +756,13 @@ pub fn render_batch_hash<V: 'static>(
                 .overflow_hidden()
                 .child(toolbar)
                 .child(status_line)
-                .child(div().id("bh-table").flex_1().min_h_0().overflow_hidden().overflow_x_scroll().child(v_flex().h_full().min_w_full().child(header).child(rows_el)))
+                .child(div().id("bh-table").flex_1().min_h_0().overflow_hidden().overflow_x_scroll().child(v_flex().h_full().min_w_full().child(header).child(
+                    div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(rows_el).child(
+                        gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll)
+                            .id("bh-rows-scroll")
+                            .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                    ),
+                )))
                 .into_any_element()
         }
         HashSubTab::Options => {
@@ -825,7 +859,7 @@ pub fn render_batch_hash<V: 'static>(
             let cb_im = on_import_txt.clone();
             let cb_cl = on_clear_inputs.clone();
             let cb_go = on_start.clone();
-            let mut list = v_flex().id("bh-fl").flex_1().min_h_0().overflow_y_scroll().p_3().gap_1();
+            let mut list = v_flex().id("bh-fl").track_scroll(&state.scroll).size_full().overflow_hidden().overflow_y_scroll().p_3().gap_1();
             if state.inputs.is_empty() {
                 list = list.child(div().text_sm().text_color(p.text_tertiary).child("No files or folders queued."));
             } else {
@@ -875,7 +909,13 @@ pub fn render_batch_hash<V: 'static>(
                         .child(btn("bh-fl-go", "Hash Now", true).on_click(cx.listener(move |v, _, _, cx| cb_go(v, cx)))),
                 )
                 .when_some(state.notice.clone(), |d, n| d.child(div().px_3().py_1().text_xs().text_color(p.accent).border_b_1().border_color(p.divider).child(n)))
-                .child(list)
+                .child(
+                    div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(
+                        gpui_kit::component::scroll::Scrollbar::vertical(&state.scroll)
+                            .id("bh-fl-scroll")
+                            .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                    ),
+                )
                 .into_any_element()
         }
     };

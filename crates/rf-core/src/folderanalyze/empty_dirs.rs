@@ -95,7 +95,7 @@ impl Default for EmptyDirSettings {
             ],
             max_depth: -1,
             delete_pause_ms: 80,
-            max_loop_errors: 10,
+            max_loop_errors: 0,
         }
     }
 }

@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -323,7 +324,8 @@ pub fn render_smart_organizer<V: 'static>(
             let cb_ad = on_add_folder.clone();
             let cb_cl = on_clear_inputs.clone();
             let cb_sc = on_scan.clone();
-            let mut list = v_flex().id("so-fl").flex_1().min_h_0().overflow_y_scroll().p_3().gap_1();
+            let fl_scroll = ScrollHandle::new();
+            let mut list = v_flex().id("so-fl").track_scroll(&fl_scroll).size_full().overflow_hidden().overflow_y_scroll().p_3().gap_1();
             if state.inputs.is_empty() {
                 list = list.child(div().text_sm().text_color(p.text_tertiary).child("No files or folders queued."));
             } else {
@@ -360,7 +362,7 @@ pub fn render_smart_organizer<V: 'static>(
                         .child(btn("so-cl", "Clear", false).on_click(cx.listener(move |v, _, _, cx| cb_cl(v, cx))))
                         .child(btn("so-sc", "Scan Files →", true).on_click(cx.listener(move |v, _, _, cx| cb_sc(v, cx)))),
                 )
-                .child(list)
+                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(list).child(Scrollbar::vertical(&fl_scroll).id("so-fl-scroll").mode(ScrollbarMode::Always)))
                 .into_any_element()
         }
         OrgStep::Analyze | OrgStep::Review => {
@@ -370,7 +372,8 @@ pub fn render_smart_organizer<V: 'static>(
             let cb_none = on_approve_all.clone();
             let approved_cnt = state.items.iter().filter(|i| i.approved).count();
             let tree = state.grouped_tree();
-            let mut tree_el = v_flex().id("so-tree").flex_1().min_h_0().overflow_y_scroll().p_3().gap_1();
+            let tree_scroll = ScrollHandle::new();
+            let mut tree_el = v_flex().id("so-tree").track_scroll(&tree_scroll).size_full().overflow_hidden().overflow_y_scroll().p_3().gap_1();
             if tree.is_empty() {
                 tree_el = tree_el.child(div().text_sm().text_color(p.text_tertiary).child("No scanned files yet. Click Scan Files first."));
             } else {
@@ -398,6 +401,8 @@ pub fn render_smart_organizer<V: 'static>(
                         for idx in idxs {
                             let it = &state.items[idx];
                             let cb_ti = on_toggle_item.clone();
+                            let it_src = it.path.clone();
+                            let it_dst = it.dest_folder.clone();
                             tree_el = tree_el.child(
                                 h_flex()
                                     .id(("so-it", idx))
@@ -409,6 +414,30 @@ pub fn render_smart_organizer<V: 'static>(
                                     .cursor_pointer()
                                     .hover(|s| s.bg(p.hover))
                                     .on_click(cx.listener(move |v, _, _, cx| cb_ti(v, idx, cx)))
+                                    .on_mouse_down(MouseButton::Right, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                                        use crate::fluent_menu::{self, Item, Menu, MenuIcon};
+                                        use gpui_kit::assets::IconName as L;
+                                        let p_open = it_src.clone();
+                                        let p_tab = it_src.clone();
+                                        let p_cp = it_src.display().to_string();
+                                        let p_dst = it_dst.clone();
+                                        let items = vec![
+                                            Item::action("Open Source", MenuIcon::Lucide(L::SquareArrowOutUpRight), move |_, _| {
+                                                let _ = std::process::Command::new("explorer.exe").arg(&p_open).spawn();
+                                            }),
+                                            Item::action("Open Folder in New Tab", MenuIcon::Lucide(L::FolderOpen), move |window, cx| {
+                                                crate::workspace::open_path_select_in_tab(p_tab.clone(), window, cx);
+                                            }),
+                                            Item::Separator,
+                                            Item::action("Copy Source Path", MenuIcon::Lucide(L::Copy), move |_, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(p_cp.clone()));
+                                            }),
+                                            Item::action("Copy Target Folder", MenuIcon::Lucide(L::FileText), move |_, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(p_dst.clone()));
+                                            }),
+                                        ];
+                                        fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+                                    }))
                                     .child(
                                         div()
                                             .w(px(14.))
@@ -447,10 +476,37 @@ pub fn render_smart_organizer<V: 'static>(
                         .child(btn("so-all", "Approve All", false).on_click(cx.listener(move |v, _, _, cx| cb_all(v, true, cx))))
                         .child(btn("so-non", "Approve None", false).on_click(cx.listener(move |v, _, _, cx| cb_none(v, false, cx))))
                         .child(div().flex_1())
+                        .child({
+                            let rows: Vec<(String, String, String)> = state.items.iter().map(|it| (it.path.display().to_string(), it.dest_folder.clone(), it.reason.clone())).collect();
+                            let base_csv = state.inputs.first().and_then(|p| if p.is_dir() { Some(p.clone()) } else { p.parent().map(|x| x.to_path_buf()) });
+                            div()
+                                .id("so-exp-csv")
+                                .px_2()
+                                .py_0p5()
+                                .rounded(theme::RADIUS_SM)
+                                .border_1()
+                                .border_color(p.divider)
+                                .bg(p.pressed)
+                                .text_xs()
+                                .text_color(p.text)
+                                .cursor_pointer()
+                                .hover(|s| s.bg(p.hover))
+                                .on_click(cx.listener(move |_, _, _, _| {
+                                    let esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+                                    let mut o = String::from("SourcePath,TargetFolder,Reason\n");
+                                    for (s, d, r) in &rows {
+                                        o.push_str(&format!("{},{},{}\n", esc(s), esc(d), esc(r)));
+                                    }
+                                    if let Some(dir) = &base_csv {
+                                        let _ = std::fs::write(dir.join("file_organizer_plan.csv"), o);
+                                    }
+                                }))
+                                .child("Export CSV")
+                        })
                         .child(div().text_xs().text_color(p.text_secondary).child(format!("{approved_cnt} / {} approved", state.items.len())))
                         .child(btn("so-ap", "Apply Changes →", state.step == OrgStep::Review && approved_cnt > 0).on_click(cx.listener(move |v, _, _, cx| cb_ap(v, cx)))),
                 )
-                .child(tree_el)
+                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(tree_el).child(Scrollbar::vertical(&tree_scroll).id("so-tree-scroll").mode(ScrollbarMode::Always)))
                 .into_any_element()
         }
         OrgStep::Apply => {
@@ -458,7 +514,8 @@ pub fn render_smart_organizer<V: 'static>(
                 Some((m, sk, er)) => format!("Moved: {m} · Skipped: {sk} · Errors: {er}"),
                 None => "Review your changes first, then click Apply Changes.".into(),
             };
-            let mut rows = v_flex().id("so-res").flex_1().min_h_0().overflow_y_scroll().p_3().gap_1();
+            let res_scroll = ScrollHandle::new();
+            let mut rows = v_flex().id("so-res").track_scroll(&res_scroll).size_full().overflow_hidden().overflow_y_scroll().p_3().gap_1();
             rows = rows.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.accent).child(summary));
             for (i, it) in state.items.iter().enumerate() {
                 if let Some(res) = &it.applied {
@@ -479,7 +536,7 @@ pub fn render_smart_organizer<V: 'static>(
                     );
                 }
             }
-            rows.into_any_element()
+            div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(rows).child(Scrollbar::vertical(&res_scroll).id("so-res-scroll").mode(ScrollbarMode::Always)).into_any_element()
         }
     };
 
